@@ -12,11 +12,17 @@ class TrackCard extends StatelessWidget {
     this.missing = false,
     this.trailing,
     this.leading,
+    this.onLongPress,
+    this.selected = false,
     super.key,
   });
 
   final Track track;
   final VoidCallback? onTap;
+  final VoidCallback? onLongPress;
+
+  /// Ticked, while choosing several tracks.
+  final bool selected;
 
   /// Highlights the row that is currently playing.
   final bool isPlaying;
@@ -37,9 +43,14 @@ class TrackCard extends StatelessWidget {
     final dimmed = missing;
 
     return Card(
-      color: isPlaying ? scheme.primaryContainer.withValues(alpha: 0.45) : null,
+      color: selected
+          ? scheme.primaryContainer
+          : isPlaying
+          ? scheme.primaryContainer.withValues(alpha: 0.45)
+          : null,
       child: InkWell(
         onTap: missing ? null : onTap,
+        onLongPress: onLongPress,
         borderRadius: BorderRadius.circular(16),
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
@@ -48,7 +59,16 @@ class TrackCard extends StatelessWidget {
               ?leading,
               Opacity(
                 opacity: dimmed ? 0.4 : 1,
-                child: AlbumArt(track: track),
+                child: selected
+                    ? SizedBox.square(
+                        dimension: 56,
+                        child: Icon(
+                          Icons.check_circle_rounded,
+                          color: scheme.primary,
+                          size: 32,
+                        ),
+                      )
+                    : AlbumArt(track: track),
               ),
               const SizedBox(width: 14),
               Expanded(

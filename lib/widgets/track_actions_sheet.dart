@@ -68,7 +68,7 @@ class TrackActionsSheet extends ConsumerWidget {
     // Playlist rows carry only part of the metadata, so prefer the scanned
     // copy. Null when the file is no longer in the library.
     final scanned = ref
-        .watch(libraryProvider)
+        .watch(scannedLibraryProvider)
         .value
         ?.where((candidate) => candidate.id == track.id)
         .firstOrNull;

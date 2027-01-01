@@ -77,9 +77,8 @@ void main() {
     addTearDown(tester.view.reset);
 
     final shared = <Object?>[];
-    FakeJustAudio.install();
-    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-      const MethodChannel(MediaStoreService.channelName),
+    final native = FakeJustAudio.install();
+    fakeMediaStore(
       (call) async => switch (call.method) {
         'permissionStatus' => 'granted',
         'queryTracks' => _rows,
@@ -119,13 +118,17 @@ void main() {
     }
 
     await tester.runAsync(handler.init);
+    final container = ProviderContainer(
+      overrides: [
+        mediaStoreProvider.overrideWithValue(mediaStore),
+        databaseProvider.overrideWithValue(db),
+        audioHandlerProvider.overrideWithValue(handler),
+      ],
+    );
+    startPlayer(container);
     await tester.pumpWidget(
-      ProviderScope(
-        overrides: [
-          mediaStoreProvider.overrideWithValue(mediaStore),
-          databaseProvider.overrideWithValue(db),
-          audioHandlerProvider.overrideWithValue(handler),
-        ],
+      UncontrolledProviderScope(
+        container: container,
         child: const PurePlayerApp(),
       ),
     );
@@ -155,12 +158,57 @@ void main() {
 
     await tap(find.text('Playlists'));
     expect(find.text('Favourites'), findsOneWidget);
+    expect(find.text('Recently added'), findsOneWidget);
+    await shot('3b-playlists');
+    await tap(find.text('Recently added'));
+    await tap(find.byType(BackButton));
     await tap(find.text('Library'));
 
-    // Switch to dark.
+    // Long press, tick two more, and put all three in a new playlist.
+    await tester.longPress(find.text('Undertow'));
+    await settle();
+    await tap(find.text('Open Road'));
+    await tap(find.text('Neon Rain'));
+    await shot('3c-selecting');
+    expect(find.text('3'), findsOneWidget);
+    await tap(find.byTooltip('Add to playlist'));
+    await tap(find.text('New playlist'));
+    await tester.enterText(find.byType(TextField).last, 'Mix');
+    await tap(find.text('Save'));
+    expect(find.byTooltip('Stop selecting'), findsNothing);
+    await tap(find.text('Playlists'));
+    expect(find.textContaining('3 tracks'), findsOneWidget);
+    await tap(find.text('Mix'));
+    await shot('3d-playlist');
+
+    // Take two out again, then leave selecting with Back.
+    await tester.longPress(find.text('Undertow'));
+    await settle();
+    await tap(find.text('Open Road'));
+    await tap(find.byTooltip('Remove from playlist'));
+    expect(find.text('Undertow'), findsNothing);
+    await tester.longPress(find.text('Neon Rain').first);
+    await settle();
+    await tester.binding.handlePopRoute();
+    await settle();
+    expect(find.byTooltip('Stop selecting'), findsNothing);
+    expect(find.text('Neon Rain'), findsWidgets);
+    await tap(find.byType(BackButton));
+    await tap(find.text('Library'));
+
+    // Hide a folder, and switch to dark.
     await tap(find.byType(PopupMenuButton<VoidCallback>));
+    await tap(find.text('Settings'));
+    await tap(find.text('Folders'));
+    await shot('3e-folders');
+    await tap(find.text('Miles'));
+    await tap(find.byType(BackButton));
+    expect(find.text('1 hidden'), findsOneWidget);
+    await shot('3f-settings');
     await tap(find.text('Theme'));
     await tap(find.text('Dark'));
+    await tap(find.byType(BackButton));
+    expect(find.text('4 of 4 tracks'), findsOneWidget);
     await shot('4-songs-dark');
     expect(
       Theme.of(tester.element(find.text('Library').first)).brightness,
@@ -170,6 +218,12 @@ void main() {
     // The player, its sleep timer and the queue.
     await tap(find.text('Still Water').last);
     await shot('5-player-dark');
+    await tap(find.byTooltip('Sound'));
+    await tap(find.text('Bass boost'));
+    await shot('5b-sound-dark');
+    expect(native.player.equalizerOn, isTrue);
+    expect(native.player.bandGains.first, 5, reason: 'limited by the phone');
+    await tap(find.byType(BackButton));
     await tap(find.byTooltip('Sleep timer'));
     await tap(find.text('End of this track'));
     expect(find.byTooltip('Sleep timer (on)'), findsOneWidget);
@@ -187,6 +241,7 @@ void main() {
     expect(find.text('Nothing up next'), findsOneWidget);
 
     await tester.pumpWidget(const SizedBox());
+    container.dispose();
     // Not awaited: these finish on futures that only fake time moves along.
     unawaited(handler.dispose());
     unawaited(db.close());

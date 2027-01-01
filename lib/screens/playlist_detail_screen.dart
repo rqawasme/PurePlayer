@@ -8,16 +8,34 @@ import '../models/playlist.dart';
 import '../models/track.dart';
 import '../providers/playback_providers.dart';
 import '../providers/playlist_providers.dart';
+import '../providers/transfer_providers.dart';
 import '../widgets/add_to_playlist_sheet.dart';
 import '../widgets/play_shuffle_bar.dart';
-import '../widgets/track_actions_sheet.dart';
-import '../widgets/track_card.dart';
+import '../widgets/run_transfer.dart';
+import '../widgets/track_row.dart';
+import '../widgets/track_selection.dart';
 
 /// One playlist's contents, reorderable by drag and drop.
-class PlaylistDetailScreen extends ConsumerWidget {
+class PlaylistDetailScreen extends ConsumerStatefulWidget {
   const PlaylistDetailScreen({required this.playlistId, super.key});
 
   final int playlistId;
+
+  @override
+  ConsumerState<PlaylistDetailScreen> createState() =>
+      _PlaylistDetailScreenState();
+}
+
+class _PlaylistDetailScreenState extends ConsumerState<PlaylistDetailScreen> {
+  final TrackSelection _selection = TrackSelection();
+
+  int get playlistId => widget.playlistId;
+
+  @override
+  void dispose() {
+    _selection.dispose();
+    super.dispose();
+  }
 
   Future<void> _rename(
     BuildContext context,
@@ -60,9 +78,8 @@ class PlaylistDetailScreen extends ConsumerWidget {
   }
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
     final entries = ref.watch(playlistEntriesProvider(playlistId));
-    final currentTrack = ref.watch(currentTrackProvider);
 
     // The list screen already holds every playlist, so the name comes from
     // there rather than costing a second query.
@@ -73,21 +90,45 @@ class PlaylistDetailScreen extends ConsumerWidget {
         .firstOrNull;
     final name = playlist?.name ?? 'Playlist';
 
-    return Scaffold(
+    final isFavourites = playlist?.isFavourites ?? false;
+    return SelectionScaffold(
+      selection: _selection,
+      tracks: [for (final entry in entries.value ?? const []) entry.track],
+      onRemove: (tracks) => ref.read(playlistControllerProvider).removeTracks(
+        playlistId,
+        [for (final track in tracks) track.id],
+      ),
       appBar: AppBar(
         title: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis),
         actions: [
-          // Favourites is built in, so it has no name or lifetime to manage.
-          if (playlist != null && !playlist.isFavourites)
-            PopupMenuButton<String>(
-              onSelected: (value) => switch (value) {
-                'rename' => _rename(context, ref, name),
-                'delete' => _delete(context, ref, name),
-                _ => null,
-              },
-              itemBuilder: (_) => const [
-                PopupMenuItem(value: 'rename', child: Text('Rename')),
-                PopupMenuItem(value: 'delete', child: Text('Delete playlist')),
+          if (playlist != null)
+            PopupMenuButton<VoidCallback>(
+              onSelected: (action) => action(),
+              itemBuilder: (_) => [
+                PopupMenuItem(
+                  value: () => runTransfer(
+                    context,
+                    () async =>
+                        await ref
+                            .read(transferProvider)
+                            .exportPlaylist(playlistId, name)
+                        ? 'Playlist saved'
+                        : null,
+                  ),
+                  child: const Text('Save as file'),
+                ),
+                // Favourites is built in, so it has no name or lifetime to
+                // manage.
+                if (!isFavourites) ...[
+                  PopupMenuItem(
+                    value: () => _rename(context, ref, name),
+                    child: const Text('Rename'),
+                  ),
+                  PopupMenuItem(
+                    value: () => _delete(context, ref, name),
+                    child: const Text('Delete playlist'),
+                  ),
+                ],
               ],
             ),
         ],
@@ -97,7 +138,7 @@ class PlaylistDetailScreen extends ConsumerWidget {
         AsyncData(:final value) => _EntryList(
           playlistId: playlistId,
           entries: value,
-          currentTrackId: currentTrack?.id,
+          selection: _selection,
         ),
         AsyncError(:final error) => Center(
           child: Padding(
@@ -115,12 +156,12 @@ class _EntryList extends ConsumerWidget {
   const _EntryList({
     required this.playlistId,
     required this.entries,
-    required this.currentTrackId,
+    required this.selection,
   });
 
   final int playlistId;
   final List<PlaylistEntry> entries;
-  final int? currentTrackId;
+  final TrackSelection selection;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -140,6 +181,8 @@ class _EntryList extends ConsumerWidget {
   Widget _buildList(WidgetRef ref, List<Track> playable) {
     return ReorderableListView.builder(
       padding: const EdgeInsets.fromLTRB(12, 4, 12, 16),
+      // Dragging is by the handle, which leaves the long press for selecting.
+      buildDefaultDragHandles: false,
       itemCount: entries.length,
       // onReorderItem (unlike the deprecated onReorder) already accounts for
       // the dragged row leaving its old slot, so newIndex needs no adjusting.
@@ -159,10 +202,10 @@ class _EntryList extends ConsumerWidget {
         return Padding(
           key: ValueKey(entry.rowId),
           padding: const EdgeInsets.only(bottom: 8),
-          child: TrackCard(
+          child: TrackRow(
             track: entry.track,
+            selection: selection,
             missing: missing,
-            isPlaying: currentTrackId == entry.track.id,
             leading: ReorderableDragStartListener(
               index: index,
               child: Padding(
@@ -173,7 +216,7 @@ class _EntryList extends ConsumerWidget {
                 ),
               ),
             ),
-            onTap: () {
+            onPlay: () {
               // Play the playlist from this track, skipping entries whose
               // files have disappeared.
               final target = playable.indexWhere(
@@ -188,17 +231,9 @@ class _EntryList extends ConsumerWidget {
                     index: target,
                   );
             },
-            trailing: IconButton(
-              tooltip: 'More',
-              icon: const Icon(Icons.more_vert_rounded),
-              onPressed: () => TrackActionsSheet.show(
-                context,
-                entry.track,
-                onRemoveFromPlaylist: () => ref
-                    .read(playlistControllerProvider)
-                    .removeTrack(playlistId, entry.track.id),
-              ),
-            ),
+            onRemoveFromPlaylist: () => ref
+                .read(playlistControllerProvider)
+                .removeTrack(playlistId, entry.track.id),
           ),
         );
       },

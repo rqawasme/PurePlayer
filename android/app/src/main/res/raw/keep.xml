@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- These icons are only named from Dart, so the release build's resource
+     shrinker would otherwise drop them as unused. -->
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="@drawable/ic_car_*,@drawable/audio_service_*" />

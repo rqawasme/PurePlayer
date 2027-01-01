@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'dart:math';
 
 import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
 
+import '../models/play_stats.dart';
 import '../models/playlist.dart';
 import '../models/track.dart';
 
@@ -14,7 +16,7 @@ class AppDatabase {
   AppDatabase({this.factoryOverride, this.pathOverride});
 
   static const fileName = 'pureplayer.db';
-  static const _schemaVersion = 2;
+  static const _schemaVersion = 3;
 
   /// Key under which the library sort choice is stored in `app_state`.
   static const sortStateKey = 'library_sort';
@@ -27,6 +29,12 @@ class AppDatabase {
 
   /// Key under which the light/dark theme choice is stored in `app_state`.
   static const themeModeStateKey = 'theme_mode';
+
+  /// Key under which hidden folders and the minimum length are stored.
+  static const filterStateKey = 'library_filter';
+
+  /// Key under which the equalizer, speed and silence settings are stored.
+  static const soundStateKey = 'sound';
 
   /// Injected by tests so the schema can be exercised against desktop SQLite.
   final DatabaseFactory? factoryOverride;
@@ -110,6 +118,7 @@ class AppDatabase {
               value TEXT NOT NULL
             )
           ''');
+          batch.execute(_createPlayStats);
           await batch.commit(noResult: true);
         },
         onUpgrade: (db, oldVersion, newVersion) async {
@@ -117,6 +126,7 @@ class AppDatabase {
             await db.execute('ALTER TABLE playlists ADD COLUMN kind TEXT');
             await db.execute(_createKindIndex);
           }
+          if (oldVersion < 3) await db.execute(_createPlayStats);
         },
       ),
     );
@@ -126,6 +136,14 @@ class AppDatabase {
   /// kind, and SQLite treats nulls as distinct.
   static const _createKindIndex =
       'CREATE UNIQUE INDEX idx_playlists_kind ON playlists (kind)';
+
+  static const _createPlayStats = '''
+    CREATE TABLE play_stats (
+      track_id INTEGER PRIMARY KEY,
+      play_count INTEGER NOT NULL,
+      last_played INTEGER NOT NULL
+    )
+  ''';
 
   Future<void> close() async {
     await _database?.close();
@@ -186,22 +204,7 @@ class AppDatabase {
   ) async {
     final db = await database;
     return db.transaction((txn) async {
-      final rows = await txn.query(
-        'playlists',
-        columns: ['id'],
-        where: 'kind = ?',
-        whereArgs: [Playlist.favouritesKind],
-      );
-      final now = _now();
-      final playlistId = rows.isNotEmpty
-          ? (rows.first['id'] as num).toInt()
-          : await txn.insert('playlists', {
-              'name': 'Favourites',
-              'created_at': now,
-              'updated_at': now,
-              'kind': Playlist.favouritesKind,
-            });
-
+      final playlistId = await _favouritesId(txn);
       final removed = await txn.delete(
         'playlist_items',
         where: 'playlist_id = ? AND track_id = ?',
@@ -214,6 +217,27 @@ class AppDatabase {
       }
       await _touch(txn, playlistId);
       return (playlistId: playlistId, isFavourite: removed == 0);
+    });
+  }
+
+  /// The Favourites playlist's id, creating it if need be.
+  Future<int> favouritesId() async =>
+      (await database).transaction(_favouritesId);
+
+  Future<int> _favouritesId(DatabaseExecutor db) async {
+    final rows = await db.query(
+      'playlists',
+      columns: ['id'],
+      where: 'kind = ?',
+      whereArgs: [Playlist.favouritesKind],
+    );
+    if (rows.isNotEmpty) return (rows.first['id'] as num).toInt();
+    final now = _now();
+    return db.insert('playlists', {
+      'name': 'Favourites',
+      'created_at': now,
+      'updated_at': now,
+      'kind': Playlist.favouritesKind,
     });
   }
 
@@ -279,14 +303,19 @@ class AppDatabase {
     return added;
   }
 
-  Future<void> removeTrack(int playlistId, int trackId) async {
+  Future<void> removeTrack(int playlistId, int trackId) =>
+      removeTracks(playlistId, [trackId]);
+
+  Future<void> removeTracks(int playlistId, List<int> trackIds) async {
     final db = await database;
     await db.transaction((txn) async {
-      await txn.delete(
-        'playlist_items',
-        where: 'playlist_id = ? AND track_id = ?',
-        whereArgs: [playlistId, trackId],
-      );
+      for (final trackId in trackIds) {
+        await txn.delete(
+          'playlist_items',
+          where: 'playlist_id = ? AND track_id = ?',
+          whereArgs: [playlistId, trackId],
+        );
+      }
       await _renumber(txn, playlistId);
       await _touch(txn, playlistId);
     });
@@ -342,7 +371,62 @@ class AppDatabase {
     }
   }
 
+  // ------------------------------------------------------------ play history
+
+  Future<Map<int, PlayStat>> playStats() async {
+    final db = await database;
+    return {
+      for (final row in await db.query('play_stats'))
+        (row['track_id'] as num).toInt(): PlayStat(
+          count: (row['play_count'] as num).toInt(),
+          lastPlayed: (row['last_played'] as num).toInt(),
+        ),
+    };
+  }
+
+  Future<void> recordPlay(int trackId) async {
+    final db = await database;
+    await db.transaction((txn) async {
+      final updated = await txn.rawUpdate(
+        'UPDATE play_stats SET play_count = play_count + 1, last_played = ? '
+        'WHERE track_id = ?',
+        [_now(), trackId],
+      );
+      if (updated == 0) {
+        await txn.insert('play_stats', {
+          'track_id': trackId,
+          'play_count': 1,
+          'last_played': _now(),
+        });
+      }
+    });
+  }
+
+  /// Adds [stats] from a backup. Takes the larger of each figure rather than
+  /// the sum, so restoring the same backup twice changes nothing.
+  Future<void> mergePlayStats(Map<int, PlayStat> stats) async {
+    final current = await playStats();
+    final batch = (await database).batch();
+    for (final MapEntry(key: id, value: stat) in stats.entries) {
+      final old = current[id];
+      batch.insert('play_stats', {
+        'track_id': id,
+        'play_count': max(stat.count, old?.count ?? 0),
+        'last_played': max(stat.lastPlayed, old?.lastPlayed ?? 0),
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+    }
+    await batch.commit(noResult: true);
+  }
+
   // --------------------------------------------------------------- app state
+
+  Future<Map<String, String>> readAllState() async {
+    final db = await database;
+    return {
+      for (final row in await db.query('app_state'))
+        row['key'] as String: row['value'] as String,
+    };
+  }
 
   Future<String?> readState(String key) async {
     final db = await database;

@@ -6,13 +6,13 @@ import '../models/track.dart';
 import '../models/track_group.dart';
 import '../providers/library_providers.dart';
 import '../providers/playback_providers.dart';
-import '../providers/theme_provider.dart';
 import '../widgets/album_art.dart';
 import '../widgets/message_view.dart';
 import '../widgets/sort_sheet.dart';
-import '../widgets/track_actions_sheet.dart';
-import '../widgets/track_card.dart';
+import '../widgets/track_row.dart';
+import '../widgets/track_selection.dart';
 import 'group_detail_screen.dart';
+import 'settings_screen.dart';
 
 /// The device's music: every song, or by album, artist, genre and folder.
 ///
@@ -28,6 +28,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
     with SingleTickerProviderStateMixin {
   late final TextEditingController _searchController;
   late final TabController _tabs;
+  final TrackSelection _selection = TrackSelection();
 
   @override
   void initState() {
@@ -37,11 +38,16 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
     );
     _tabs = TabController(length: GroupKind.values.length + 1, vsync: this)
       // Shuffle and sort only apply to the song list.
-      ..addListener(() => setState(() {}));
+      ..addListener(() {
+        // Ticked songs would be out of sight on any other tab.
+        if (_tabs.index != 0) _selection.clear();
+        setState(() {});
+      });
   }
 
   @override
   void dispose() {
+    _selection.dispose();
     _tabs.dispose();
     _searchController.dispose();
     super.dispose();
@@ -52,8 +58,8 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
       .read(playbackControllerProvider)
       .shufflePlay(tracks, source: const LibrarySource());
 
-  Future<void> _chooseTheme() =>
-      showDialog<void>(context: context, builder: (_) => const _ThemeDialog());
+  void _openSettings() => Navigator.of(context)
+      .push(MaterialPageRoute<void>(builder: (_) => const SettingsScreen()));
 
   @override
   Widget build(BuildContext context) {
@@ -62,7 +68,9 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
     final sort = ref.watch(sortOptionProvider);
     final query = ref.watch(searchQueryProvider);
 
-    return Scaffold(
+    return SelectionScaffold(
+      selection: _selection,
+      tracks: visible,
       appBar: AppBar(
         title: const Text('Library'),
         actions: [
@@ -86,10 +94,13 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
             onSelected: (action) => action(),
             itemBuilder: (_) => [
               PopupMenuItem(
-                value: ref.read(libraryProvider.notifier).refresh,
+                value: ref.read(scannedLibraryProvider.notifier).refresh,
                 child: const Text('Rescan'),
               ),
-              PopupMenuItem(value: _chooseTheme, child: const Text('Theme')),
+              PopupMenuItem(
+                value: _openSettings,
+                child: const Text('Settings'),
+              ),
             ],
           ),
         ],
@@ -143,13 +154,13 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
                 icon: Icons.library_music_outlined,
                 title: 'No music found',
                 detail:
-                    'Add some music to your device, then choose Rescan from '
-                    'the menu.',
+                    'Music you add to your device shows up here by itself. '
+                    'If some is missing, check what is hidden in Settings.',
               ),
               AsyncData() => TabBarView(
                 controller: _tabs,
                 children: [
-                  const _SongsTab(),
+                  _SongsTab(selection: _selection),
                   for (final kind in GroupKind.values) _GroupsTab(kind: kind),
                 ],
               ),
@@ -189,7 +200,7 @@ class _TabListState extends ConsumerState<_TabList>
       );
     }
     return RefreshIndicator(
-      onRefresh: () => ref.read(libraryProvider.notifier).refresh(),
+      onRefresh: () => ref.read(scannedLibraryProvider.notifier).refresh(),
       child: ListView.separated(
         padding: const EdgeInsets.fromLTRB(12, 12, 12, 16),
         itemCount: widget.itemCount,
@@ -201,14 +212,15 @@ class _TabListState extends ConsumerState<_TabList>
 }
 
 class _SongsTab extends ConsumerWidget {
-  const _SongsTab();
+  const _SongsTab({required this.selection});
+
+  final TrackSelection selection;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
     final visible = ref.watch(visibleTracksProvider);
     final total = ref.watch(libraryProvider).value?.length ?? 0;
-    final currentTrack = ref.watch(currentTrackProvider);
 
     return Column(
       children: [
@@ -216,24 +228,18 @@ class _SongsTab extends ConsumerWidget {
           child: _TabList(
             itemCount: visible.length,
             itemBuilder: (context, index) {
-              final track = visible[index];
-              return TrackCard(
-                track: track,
-                isPlaying: currentTrack?.id == track.id,
-                // Tapping a row keeps whatever shuffle/repeat setting is in
-                // force — the user picked a starting track, not an order.
-                onTap: () => ref
+              return TrackRow(
+                track: visible[index],
+                selection: selection,
+                // Keeps whatever shuffle/repeat setting is in force — the user
+                // picked a starting track, not an order.
+                onPlay: () => ref
                     .read(playbackControllerProvider)
                     .playAll(
                       visible,
                       source: const LibrarySource(),
                       index: index,
                     ),
-                trailing: IconButton(
-                  tooltip: 'More',
-                  icon: const Icon(Icons.more_vert_rounded),
-                  onPressed: () => TrackActionsSheet.show(context, track),
-                ),
               );
             },
           ),
@@ -325,39 +331,6 @@ class _GroupCard extends StatelessWidget {
           ),
         ),
       ),
-    );
-  }
-}
-
-class _ThemeDialog extends ConsumerWidget {
-  const _ThemeDialog();
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final current = ref.watch(themeModeProvider);
-    return SimpleDialog(
-      title: const Text('Theme'),
-      children: [
-        for (final (mode, label) in const [
-          (ThemeMode.system, 'Same as device'),
-          (ThemeMode.light, 'Light'),
-          (ThemeMode.dark, 'Dark'),
-        ])
-          ListTile(
-            contentPadding: const EdgeInsets.symmetric(horizontal: 24),
-            selected: mode == current,
-            leading: Icon(
-              mode == current
-                  ? Icons.radio_button_checked_rounded
-                  : Icons.radio_button_unchecked_rounded,
-            ),
-            title: Text(label),
-            onTap: () {
-              ref.read(themeModeProvider.notifier).update(mode);
-              Navigator.of(context).pop();
-            },
-          ),
-      ],
     );
   }
 }

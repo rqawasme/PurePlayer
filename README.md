@@ -13,7 +13,15 @@ permission, so the OS enforces that rather than us merely promising it.
   remove, clear, "Play next" and "Add to queue"
 - Shuffle and repeat (off / all / one), reflected in the media session
 - Favourites, kept as a built-in playlist
-- Create, rename and delete playlists; drag-and-drop reordering
+- Create, rename and delete playlists; drag-and-drop reordering; import and
+  export as M3U files
+- Recently played, most played and recently added lists
+- Long-press to select several tracks, then queue them or add them to a playlist
+- Equalizer with presets, playback speed (0.5–2×) and skip silence
+- Hide folders or short tracks, such as voice notes, from the library
+- The library updates itself when music is added or removed
+- Android Auto: browse, search, voice requests, and the usual controls
+- Back up and restore playlists, favourites, play counts and settings as a file
 - ⋮ menu on every track: queue, favourite, playlist, go to album or artist,
   share, details
 - Sleep timer: after a set time, or at the end of the track
@@ -59,6 +67,23 @@ the current stable patch. SDK levels reference the `flutter.*` properties rather
 than literal integers, so they follow the SDK on `flutter upgrade` instead of
 going stale.
 
+## Android Auto
+
+The car shows what is playing with its cover, previous, play/pause, next, a
+favourite button and a shuffle button. Tabs lead to the automatic lists,
+playlists, albums and artists, and "play … on PurePlayer" works by voice.
+Pressing play before anything is loaded carries on with the last session.
+
+Android Auto hides apps that did not come from the Play Store until you allow
+them: in its settings on the phone, tap the version number until developer
+settings are unlocked, then turn on **Unknown sources** there. To try it without
+a car, use Google's
+[Desktop Head Unit](https://developer.android.com/training/cars/testing/dhu).
+
+`PurePlayerAudioHandler` passes the car's requests to `CarBrowser`, which reads
+the same Riverpod container as the screens. `main()` connects the two before the
+first frame, because the car can start the app without showing any of it.
+
 ## Permissions
 
 | Permission | Why |
@@ -72,20 +97,26 @@ going stale.
 ```
 lib/
   models/      Track, TrackGroup, Playlist, PlayQueue, SortOption,
-               PlaybackSource, PlaybackMode + the pure search/sort/group
-               functions
+               PlaybackSource, PlaybackMode, filters, sound settings, play
+               stats, M3U and backup files + the pure search, sort, group
+               and matching functions
   services/    MediaStoreService (platform channel), AppDatabase (sqflite),
                PurePlayerAudioHandler (just_audio + audio_service),
                QueueShuffleOrder (a shuffle order that can be edited)
   providers/   Riverpod 3 providers: library, playlists, favourites, playback,
-               sleep timer, theme
+               sleep timer, sound, history, import/export, saved settings,
+               CarBrowser (Android Auto)
   screens/     launch, home, library, group detail, playlist list/detail,
-               player, queue
-  widgets/     TrackCard, AlbumArt, MiniPlayer, SeekBar, buttons, sheets
-android/app/src/main/kotlin/com/pureplayer/app/
-  MediaStorePlugin.kt   MediaStore query + album-art thumbnails
-  MainActivity.kt       extends AudioServiceActivity
+               player, queue, sound, settings, folders
+  widgets/     TrackCard, TrackRow, track selection, AlbumArt, MiniPlayer, SeekBar, buttons, sheets
+packages/pureplayer_media/   Android half, as a local plugin
+  MediaStorePlugin.kt   MediaStore query, permissions, change events, files
+  Artwork.kt            album-art thumbnails
+  ArtworkProvider.kt    serves those to Android Auto
 ```
+
+The Android code is a plugin rather than part of the app so that Flutter also
+registers it when the car or a headset starts the app without its activity.
 
 ### Why no `permission_handler`
 
@@ -122,7 +153,8 @@ schema upgrade (against real SQLite through `sqflite_common_ffi`), the
 `AudioPlayer` with only the native decoder faked (`test/support/`), covering the
 queue, shuffle order, resume snapshot, sleep timer and unreadable files.
 
-`test/app_flow_test.dart` walks through the whole app. It can also save a
+`test/app_flow_test.dart` walks through the whole app, and `test/car_test.dart`
+runs it the way the car does, without any screen. The first can also save a
 picture of each screen:
 
 ```bash

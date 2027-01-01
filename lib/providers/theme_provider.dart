@@ -1,37 +1,22 @@
-import 'dart:async';
-
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../services/database.dart';
-import 'library_providers.dart';
+import 'saved_state_provider.dart';
 
-/// Light, dark or follow the system, restored from `app_state`.
+/// Light, dark or follow the system.
 final themeModeProvider = NotifierProvider<ThemeModeNotifier, ThemeMode>(
   ThemeModeNotifier.new,
 );
 
-class ThemeModeNotifier extends Notifier<ThemeMode> {
+class ThemeModeNotifier extends SettingNotifier<ThemeMode> {
   @override
-  ThemeMode build() {
-    unawaited(_restore());
-    return ThemeMode.system;
-  }
+  String get key => AppDatabase.themeModeStateKey;
 
-  Future<void> _restore() async {
-    final name = await ref
-        .read(databaseProvider)
-        .readState(AppDatabase.themeModeStateKey);
-    if (!ref.mounted) return;
-    state = ThemeMode.values.asNameMap()[name] ?? state;
-  }
+  @override
+  ThemeMode decode(String? raw) =>
+      ThemeMode.values.asNameMap()[raw] ?? ThemeMode.system;
 
-  void update(ThemeMode mode) {
-    state = mode;
-    unawaited(
-      ref
-          .read(databaseProvider)
-          .writeState(AppDatabase.themeModeStateKey, mode.name),
-    );
-  }
+  @override
+  String encode(ThemeMode value) => value.name;
 }

@@ -29,6 +29,11 @@ dependencies:
   # just_audio and audio_service; pinned here to keep a single resolved version.
   rxdart: ^0.28.0
 
+  # This app's own Android code. A plugin rather than part of the activity, so
+  # it is there when Android Auto starts the player with no screen open.
+  pureplayer_media:
+    path: packages/pureplayer_media
+
   cupertino_icons: ^1.0.9
 
 dev_dependencies:

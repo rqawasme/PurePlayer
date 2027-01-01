@@ -1,4 +1,4 @@
-package com.pureplayer.app
+package com.pureplayer.media
 
 import android.Manifest
 import android.app.Activity
@@ -8,19 +8,25 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
+import android.database.ContentObserver
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import android.provider.Settings
-import android.util.Size
-import io.flutter.plugin.common.BinaryMessenger
+import io.flutter.embedding.engine.plugins.FlutterPlugin
+import io.flutter.embedding.engine.plugins.activity.ActivityAware
+import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
+import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
+import io.flutter.plugin.common.PluginRegistry
 import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.io.InputStream
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
 /**
@@ -39,27 +45,94 @@ import java.util.concurrent.Executors
  * on the main looper because Flutter's [MethodChannel.Result] is not
  * thread-safe. The permission calls stay on the main thread — they touch the
  * [Activity].
+ *
+ * The activity comes and goes, and is absent altogether when Android Auto or a
+ * headset button starts the app. Everything except asking for permission,
+ * sharing and picking documents works without one.
  */
-class MediaStorePlugin(private val activity: Activity) : MethodChannel.MethodCallHandler {
+class MediaStorePlugin :
+    FlutterPlugin,
+    ActivityAware,
+    MethodChannel.MethodCallHandler,
+    EventChannel.StreamHandler,
+    PluginRegistry.RequestPermissionsResultListener,
+    PluginRegistry.ActivityResultListener {
 
-    private val context: Context get() = activity.applicationContext
-    private val executor = Executors.newSingleThreadExecutor()
+    private lateinit var context: Context
+    private lateinit var channel: MethodChannel
+    private lateinit var changes: EventChannel
+    private lateinit var executor: ExecutorService
+    private var activityBinding: ActivityPluginBinding? = null
+    private val activity: Activity? get() = activityBinding?.activity
     private val mainHandler = Handler(Looper.getMainLooper())
 
     /** Held between [requestPermission] and the system dialog's callback. */
     private var pendingPermissionResult: MethodChannel.Result? = null
 
+    /** Held between opening the system file picker and its answer. */
+    private var pendingDocument: PendingDocument? = null
+
+    /** Live while Dart is listening for library changes. */
+    private var observer: ContentObserver? = null
+
+    /** [bytes] is what to save, or null when a file is being opened. */
+    private class PendingDocument(val result: MethodChannel.Result, val bytes: ByteArray?)
+
     private val preferences: SharedPreferences
         get() = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
 
-    fun register(messenger: BinaryMessenger) {
-        MethodChannel(messenger, CHANNEL).setMethodCallHandler(this)
+    // -------------------------------------------------------------- lifecycle
+
+    override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
+        context = binding.applicationContext
+        executor = Executors.newSingleThreadExecutor()
+        channel = MethodChannel(binding.binaryMessenger, CHANNEL)
+        channel.setMethodCallHandler(this)
+        changes = EventChannel(binding.binaryMessenger, CHANGES_CHANNEL)
+        changes.setStreamHandler(this)
     }
 
-    /** Releases the worker thread; called when the hosting activity is destroyed. */
-    fun destroy() {
+    override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
+        channel.setMethodCallHandler(null)
+        changes.setStreamHandler(null)
+        onCancel(null)
         pendingPermissionResult = null
+        pendingDocument = null
         executor.shutdown()
+    }
+
+    override fun onAttachedToActivity(binding: ActivityPluginBinding) {
+        activityBinding = binding
+        binding.addRequestPermissionsResultListener(this)
+        binding.addActivityResultListener(this)
+    }
+
+    override fun onDetachedFromActivity() {
+        activityBinding?.removeRequestPermissionsResultListener(this)
+        activityBinding?.removeActivityResultListener(this)
+        activityBinding = null
+    }
+
+    override fun onReattachedToActivityForConfigChanges(binding: ActivityPluginBinding) =
+        onAttachedToActivity(binding)
+
+    override fun onDetachedFromActivityForConfigChanges() = onDetachedFromActivity()
+
+    // ---------------------------------------------------------------- changes
+
+    /** Tells Dart whenever the device's audio index changes. */
+    override fun onListen(arguments: Any?, events: EventChannel.EventSink) {
+        onCancel(null)
+        observer = object : ContentObserver(mainHandler) {
+            override fun onChange(selfChange: Boolean) = events.success(null)
+        }.also {
+            context.contentResolver.registerContentObserver(audioCollection, true, it)
+        }
+    }
+
+    override fun onCancel(arguments: Any?) {
+        observer?.let(context.contentResolver::unregisterContentObserver)
+        observer = null
     }
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
@@ -76,7 +149,7 @@ class MediaStorePlugin(private val activity: Activity) : MethodChannel.MethodCal
                 if (songId == null) {
                     result.error("bad_args", "songId is required", null)
                 } else {
-                    runAsync(result) { loadArtwork(songId, albumId, size) }
+                    runAsync(result) { Artwork.load(context, songId, albumId, size) }
                 }
             }
             "shareTrack" -> {
@@ -87,6 +160,17 @@ class MediaStorePlugin(private val activity: Activity) : MethodChannel.MethodCal
                     result.success(shareTrack(songId, call.argument<String>("title")))
                 }
             }
+            "saveDocument" -> pickDocument(
+                Intent(Intent.ACTION_CREATE_DOCUMENT)
+                    .setType(call.argument<String>("mimeType"))
+                    .putExtra(Intent.EXTRA_TITLE, call.argument<String>("name")),
+                PendingDocument(result, call.argument<ByteArray>("bytes") ?: ByteArray(0)),
+            )
+            "openDocument" -> pickDocument(
+                // Playlist files carry all sorts of types, so offer everything.
+                Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*"),
+                PendingDocument(result, null),
+            )
             else -> result.notImplemented()
         }
     }
@@ -131,6 +215,8 @@ class MediaStorePlugin(private val activity: Activity) : MethodChannel.MethodCal
     private fun permissionStatus(): String {
         if (isGranted()) return GRANTED
         val hasAsked = preferences.getBoolean(KEY_HAS_REQUESTED, false)
+        // Without an activity there is no way to tell, and nothing to ask with.
+        val activity = activity ?: return DENIED
         val canAskAgain = activity.shouldShowRequestPermissionRationale(audioPermission)
         return if (hasAsked && !canAskAgain) PERMANENTLY_DENIED else DENIED
     }
@@ -145,13 +231,23 @@ class MediaStorePlugin(private val activity: Activity) : MethodChannel.MethodCal
             return
         }
 
+        val activity = activity
+        if (activity == null) {
+            result.success(DENIED)
+            return
+        }
+
         pendingPermissionResult = result
         preferences.edit().putBoolean(KEY_HAS_REQUESTED, true).apply()
         activity.requestPermissions(arrayOf(audioPermission), PERMISSION_REQUEST_CODE)
     }
 
-    /** Called by `MainActivity` once the system dialog has been answered. */
-    fun onRequestPermissionsResult(requestCode: Int): Boolean {
+    /** Called once the system dialog has been answered. */
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ): Boolean {
         if (requestCode != PERMISSION_REQUEST_CODE) return false
         val result = pendingPermissionResult ?: return true
         pendingPermissionResult = null
@@ -161,10 +257,10 @@ class MediaStorePlugin(private val activity: Activity) : MethodChannel.MethodCal
 
     /** Opens this app's system settings page, for a permanently denied grant. */
     private fun openAppSettings(): Boolean = try {
-        activity.startActivity(
+        context.startActivity(
             Intent(
                 Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                Uri.fromParts("package", activity.packageName, null),
+                Uri.fromParts("package", context.packageName, null),
             ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
         )
         true
@@ -184,7 +280,8 @@ class MediaStorePlugin(private val activity: Activity) : MethodChannel.MethodCal
     private fun shareTrack(songId: Long, title: String?): Boolean = try {
         val uri = ContentUris.withAppendedId(audioCollection, songId)
         val type = context.contentResolver.getType(uri)
-        if (type == null) {
+        val activity = activity
+        if (type == null || activity == null) {
             false
         } else {
             val send = Intent(Intent.ACTION_SEND).apply {
@@ -202,15 +299,81 @@ class MediaStorePlugin(private val activity: Activity) : MethodChannel.MethodCal
         false
     }
 
-    // ---------------------------------------------------------------- library
+    // -------------------------------------------------------------- documents
 
-    private val audioCollection: Uri
-        get() = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
-        } else {
-            @Suppress("DEPRECATION")
-            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+    /**
+     * Opens the system file picker. Going through it means no storage permission
+     * is needed: the user grants access to the one file they choose.
+     */
+    private fun pickDocument(intent: Intent, document: PendingDocument) {
+        val activity = activity
+        if (activity == null || pendingDocument != null) {
+            document.result.error("unavailable", "The file picker cannot be opened now", null)
+            return
         }
+        pendingDocument = document
+        try {
+            activity.startActivityForResult(
+                intent.addCategory(Intent.CATEGORY_OPENABLE),
+                DOCUMENT_REQUEST_CODE,
+            )
+        } catch (error: Throwable) {
+            pendingDocument = null
+            document.result.error("unavailable", error.message, null)
+        }
+    }
+
+    /**
+     * Saving answers true, opening answers the file's name and bytes, and
+     * backing out of either answers null.
+     */
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
+        if (requestCode != DOCUMENT_REQUEST_CODE) return false
+        val document = pendingDocument ?: return true
+        pendingDocument = null
+
+        val uri = data?.data
+        if (resultCode != Activity.RESULT_OK || uri == null) {
+            document.result.success(null)
+            return true
+        }
+        runAsync<Any?>(document.result) {
+            if (document.bytes != null) {
+                // "wt" truncates, in case an existing longer file was chosen.
+                val output = context.contentResolver.openOutputStream(uri, "wt")
+                    ?: throw IOException("The file could not be written")
+                output.use { it.write(document.bytes) }
+                true
+            } else {
+                val input = context.contentResolver.openInputStream(uri)
+                    ?: throw IOException("The file could not be read")
+                mapOf("name" to displayName(uri), "bytes" to input.use(::readLimited))
+            }
+        }
+        return true
+    }
+
+    /** Guards against someone picking a film instead of a playlist. */
+    private fun readLimited(input: InputStream): ByteArray {
+        val output = ByteArrayOutputStream()
+        val buffer = ByteArray(64 * 1024)
+        while (true) {
+            val count = input.read(buffer)
+            if (count < 0) return output.toByteArray()
+            output.write(buffer, 0, count)
+            if (output.size() > MAX_DOCUMENT_BYTES) throw IOException("The file is too large")
+        }
+    }
+
+    private fun displayName(uri: Uri): String? = context.contentResolver.query(
+        uri,
+        arrayOf(OpenableColumns.DISPLAY_NAME),
+        null,
+        null,
+        null,
+    )?.use { if (it.moveToFirst()) it.getString(0) else null }
+
+    // ---------------------------------------------------------------- library
 
     private fun queryTracks(): List<Map<String, Any?>> {
         // Genre and album artist only became ordinary columns in API 30.
@@ -326,47 +489,11 @@ class MediaStorePlugin(private val activity: Activity) : MethodChannel.MethodCal
         return genres
     }
 
-    /**
-     * Returns JPEG bytes for a track's album art, or `null` when it has none.
-     *
-     * A missing thumbnail is an ordinary outcome, not an error, so every failure
-     * path here collapses to `null` and lets the UI show its placeholder.
-     */
-    private fun loadArtwork(songId: Long, albumId: Long?, size: Int): ByteArray? {
-        val bitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val songUri = ContentUris.withAppendedId(audioCollection, songId)
-            try {
-                context.contentResolver.loadThumbnail(songUri, Size(size, size), null)
-            } catch (_: Throwable) {
-                null
-            }
-        } else {
-            legacyAlbumArt(albumId)
-        }
-        return bitmap?.let { encodeJpeg(it) }
-    }
-
-    /** Pre-API-29 devices expose album art through a dedicated content path. */
-    private fun legacyAlbumArt(albumId: Long?): Bitmap? {
-        if (albumId == null) return null
-        val artUri = ContentUris.withAppendedId(LEGACY_ALBUM_ART, albumId)
-        return try {
-            context.contentResolver.openInputStream(artUri)?.use(BitmapFactory::decodeStream)
-        } catch (_: Throwable) {
-            null
-        }
-    }
-
-    private fun encodeJpeg(bitmap: Bitmap): ByteArray =
-        ByteArrayOutputStream().use { stream ->
-            bitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, stream)
-            stream.toByteArray()
-        }
-
     private companion object {
         const val CHANNEL = "com.pureplayer.app/media_store"
+        const val CHANGES_CHANNEL = "com.pureplayer.app/media_changes"
         const val DEFAULT_ART_SIZE = 256
-        const val JPEG_QUALITY = 85
+        const val MAX_DOCUMENT_BYTES = 32 * 1024 * 1024
 
         val MIME_TYPES = listOf(
             "audio/mpeg",
@@ -391,10 +518,10 @@ class MediaStorePlugin(private val activity: Activity) : MethodChannel.MethodCal
         const val PREFERENCES = "pureplayer_permissions"
         const val KEY_HAS_REQUESTED = "has_requested_audio_permission"
         const val PERMISSION_REQUEST_CODE = 4711
+        const val DOCUMENT_REQUEST_CODE = 4712
 
         const val GRANTED = "granted"
         const val DENIED = "denied"
         const val PERMANENTLY_DENIED = "permanentlyDenied"
-        val LEGACY_ALBUM_ART: Uri = Uri.parse("content://media/external/audio/albumart")
     }
 }

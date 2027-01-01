@@ -66,13 +66,17 @@ class PlaylistController {
     return result.isFavourite;
   }
 
-  Future<void> removeTrack(int playlistId, int trackId) async {
-    await _db.removeTrack(playlistId, trackId);
+  Future<void> removeTrack(int playlistId, int trackId) =>
+      removeTracks(playlistId, [trackId]);
+
+  Future<void> removeTracks(int playlistId, List<int> trackIds) async {
+    await _db.removeTracks(playlistId, trackIds);
     _invalidate(playlistId);
 
     // Keep the queue honest if this playlist is the one currently playing.
     final handler = _ref.read(audioHandlerProvider);
-    if (handler.source == PlaylistSource(playlistId)) {
+    if (handler.source != PlaylistSource(playlistId)) return;
+    for (final trackId in trackIds) {
       final index = handler.tracks.indexWhere((track) => track.id == trackId);
       if (index >= 0) await handler.removeTrackAt(index);
     }

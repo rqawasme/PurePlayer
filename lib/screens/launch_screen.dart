@@ -19,15 +19,10 @@ class LaunchScreen extends ConsumerStatefulWidget {
 
 class _LaunchScreenState extends ConsumerState<LaunchScreen>
     with WidgetsBindingObserver {
-  bool _resumeAttempted = false;
-
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    // Shuffle and repeat are restored regardless of permissions or of whether
-    // there is a queue to resume, so the buttons read right from the start.
-    unawaited(ref.read(playbackControllerProvider).restorePlaybackMode());
   }
 
   @override
@@ -45,19 +40,14 @@ class _LaunchScreenState extends ConsumerState<LaunchScreen>
     }
   }
 
-  /// Restores the previous queue once, as soon as a library is available.
+  /// Restores the previous session, as soon as a library is available.
   ///
   /// Deferred to after the frame: this is triggered from `build`, and loading a
   /// queue mid-build would mutate state the tree is still being built from.
   void _maybeRestore() {
-    if (_resumeAttempted) return;
-    final tracks = ref.read(libraryProvider).value;
-    if (tracks == null || tracks.isEmpty) return;
-    _resumeAttempted = true;
-
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      ref.read(playbackControllerProvider).restoreResumeState(tracks);
+      unawaited(ref.read(playbackControllerProvider).restoreSession());
     });
   }
 

@@ -528,6 +528,13 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "2.2.0"
+  pureplayer_media:
+    dependency: "direct main"
+    description:
+      path: "packages/pureplayer_media"
+      relative: true
+    source: path
+    version: "0.1.0"
   record_use:
     dependency: transitive
     description:

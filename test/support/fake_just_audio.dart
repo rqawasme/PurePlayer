@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:just_audio_platform_interface/just_audio_platform_interface.dart';
 import 'package:pureplayer/models/track.dart';
+import 'package:pureplayer/services/media_store_service.dart';
 
 /// Stands in for the Android half of just_audio, so that tests run the real
 /// `AudioPlayer` and only the decoder is fake.
@@ -30,7 +31,10 @@ class FakeJustAudio extends JustAudioPlatform {
 
   @override
   Future<AudioPlayerPlatform> init(InitRequest request) async =>
-      player = FakePlayer(request.id, unreadable);
+      player = FakePlayer(request.id, unreadable)
+        ..equalizerOn = request.androidAudioEffects.any(
+          (effect) => effect.enabled,
+        );
 
   @override
   Future<DisposePlayerResponse> disposePlayer(
@@ -220,9 +224,52 @@ class FakePlayer extends AudioPlayerPlatform {
   Future<SetVolumeResponse> setVolume(SetVolumeRequest request) async =>
       SetVolumeResponse();
 
+  double speed = 1;
+  bool skipSilence = false;
+  bool equalizerOn = false;
+  final List<double> bandGains = [0, 0, 0];
+
   @override
-  Future<SetSpeedResponse> setSpeed(SetSpeedRequest request) async =>
-      SetSpeedResponse();
+  Future<SetSpeedResponse> setSpeed(SetSpeedRequest request) async {
+    speed = request.speed;
+    return SetSpeedResponse();
+  }
+
+  @override
+  Future<AudioEffectSetEnabledResponse> audioEffectSetEnabled(
+    AudioEffectSetEnabledRequest request,
+  ) async {
+    equalizerOn = request.enabled;
+    return AudioEffectSetEnabledResponse();
+  }
+
+  @override
+  Future<AndroidEqualizerGetParametersResponse> androidEqualizerGetParameters(
+    AndroidEqualizerGetParametersRequest request,
+  ) async => AndroidEqualizerGetParametersResponse(
+    parameters: AndroidEqualizerParametersMessage(
+      minDecibels: -5,
+      maxDecibels: 5,
+      bands: [
+        for (final (index, hertz) in const [60.0, 910.0, 14000.0].indexed)
+          AndroidEqualizerBandMessage(
+            index: index,
+            lowerFrequency: hertz / 2,
+            upperFrequency: hertz * 2,
+            centerFrequency: hertz,
+            gain: 0,
+          ),
+      ],
+    ),
+  );
+
+  @override
+  Future<AndroidEqualizerBandSetGainResponse> androidEqualizerBandSetGain(
+    AndroidEqualizerBandSetGainRequest request,
+  ) async {
+    bandGains[request.bandIndex] = request.gain;
+    return AndroidEqualizerBandSetGainResponse();
+  }
 
   @override
   Future<SetPitchResponse> setPitch(SetPitchRequest request) async =>
@@ -231,7 +278,10 @@ class FakePlayer extends AudioPlayerPlatform {
   @override
   Future<SetSkipSilenceResponse> setSkipSilence(
     SetSkipSilenceRequest request,
-  ) async => SetSkipSilenceResponse();
+  ) async {
+    skipSilence = request.enabled;
+    return SetSkipSilenceResponse();
+  }
 
   @override
   Future<SetLoopModeResponse> setLoopMode(SetLoopModeRequest request) async =>
@@ -272,6 +322,44 @@ Track fakeTrack(
   albumArtist: albumArtist,
   trackNumber: trackNumber,
 );
+
+/// Answers the app's own channels. Events sent to the returned sink reach the
+/// app as "the music files changed".
+StreamController<void> fakeMediaStore(
+  Future<Object?>? Function(MethodCall call) answer,
+) {
+  final changes = StreamController<void>.broadcast();
+  TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+    ..setMockMethodCallHandler(
+      const MethodChannel(MediaStoreService.channelName),
+      answer,
+    )
+    ..setMockStreamHandler(
+      const EventChannel(MediaStoreService.changesChannelName),
+      MockStreamHandler.inline(
+        onListen: (_, sink) {
+          changes.stream.listen((_) => sink.success(null));
+        },
+      ),
+    );
+  return changes;
+}
+
+/// [track] as `MediaStorePlugin.kt` reports it.
+Map<String, Object?> trackRow(Track track) => {
+  'id': track.id,
+  'title': track.title,
+  'artist': track.artist,
+  'album': track.album,
+  'albumId': track.albumId,
+  'durationMs': track.duration.inMilliseconds,
+  'path': track.path,
+  'dateAdded': track.dateAdded,
+  'size': 1000000,
+  'trackNumber': track.trackNumber,
+  'genre': track.genre,
+  'albumArtist': track.albumArtist,
+};
 
 /// Lets streams and platform replies run their course.
 Future<void> settle() => Future<void>.delayed(const Duration(milliseconds: 30));

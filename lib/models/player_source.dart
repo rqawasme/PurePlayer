@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 
+import 'play_stats.dart';
 import 'track_group.dart';
 
 /// Where the current queue came from.
@@ -18,6 +19,10 @@ sealed class PlaybackSource {
     if (value.startsWith('playlist:')) {
       final id = int.tryParse(value.substring('playlist:'.length));
       return id == null ? null : PlaylistSource(id);
+    }
+    if (value.startsWith('smart:')) {
+      final list = SmartList.values.asNameMap()[value.substring(6)];
+      return list == null ? null : SmartSource(list);
     }
     if (value.startsWith('group:')) {
       // Keys may contain colons themselves (folder paths), so split only once.
@@ -76,4 +81,20 @@ class GroupSource extends PlaybackSource {
 
   @override
   int get hashCode => Object.hash(kind, key);
+}
+
+/// Recently played and its siblings.
+class SmartSource extends PlaybackSource {
+  const SmartSource(this.list);
+
+  final SmartList list;
+
+  @override
+  String encode() => 'smart:${list.name}';
+
+  @override
+  bool operator ==(Object other) => other is SmartSource && other.list == list;
+
+  @override
+  int get hashCode => list.hashCode;
 }

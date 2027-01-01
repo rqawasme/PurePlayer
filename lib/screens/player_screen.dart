@@ -9,6 +9,7 @@ import '../widgets/seek_bar.dart';
 import '../widgets/sleep_timer_sheet.dart';
 import '../widgets/track_actions_sheet.dart';
 import 'queue_screen.dart';
+import 'sound_screen.dart';
 
 /// Full-screen now-playing view: art, metadata, scrub bar and transport.
 class PlayerScreen extends ConsumerWidget {
@@ -30,8 +31,14 @@ class PlayerScreen extends ConsumerWidget {
           tooltip: 'Back',
           onPressed: () => Navigator.of(context).maybePop(),
         ),
-        title: const Text('Now playing'),
         actions: [
+          IconButton(
+            tooltip: 'Sound',
+            icon: const Icon(Icons.tune_rounded),
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(builder: (_) => const SoundScreen()),
+            ),
+          ),
           const SleepTimerButton(),
           IconButton(
             tooltip: 'Queue',

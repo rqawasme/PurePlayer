@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:pureplayer/models/play_stats.dart';
 import 'package:pureplayer/models/track.dart';
 import 'package:pureplayer/services/database.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -154,6 +155,40 @@ void main() {
     });
   });
 
+  group('play history', () {
+    test('counts plays and remembers the last', () async {
+      await db.recordPlay(1);
+      await db.recordPlay(1);
+      await db.recordPlay(2);
+      final stats = await db.playStats();
+      expect(stats[1]!.count, 2);
+      expect(stats[2]!.count, 1);
+      expect(stats[1]!.lastPlayed, greaterThan(0));
+    });
+
+    test('merging twice changes nothing the second time', () async {
+      await db.recordPlay(1);
+      const backup = {
+        1: PlayStat(count: 7, lastPlayed: 5),
+        2: PlayStat(count: 1, lastPlayed: 9),
+      };
+      for (var i = 0; i < 2; i++) {
+        await db.mergePlayStats(backup);
+        final stats = await db.playStats();
+        expect(stats[1]!.count, 7);
+        expect(stats[1]!.lastPlayed, greaterThan(5));
+        expect(stats[2]!.lastPlayed, 9);
+      }
+    });
+  });
+
+  test('removing several items renumbers the rest', () async {
+    final id = await db.createPlaylist('Mix');
+    await db.addTracks(id, [for (var i = 1; i <= 5; i++) track(i)]);
+    await db.removeTracks(id, [2, 4]);
+    expect(await trackIds(id), [1, 3, 5]);
+  });
+
   group('favourites', () {
     test('toggle on and off, creating the playlist once', () async {
       final mix = await db.createPlaylist('Mix');
@@ -213,5 +248,7 @@ void main() {
     await upgraded.toggleFavourite(track(1));
     expect(await upgraded.playlists(), hasLength(2));
     await upgraded.close();
+    await upgraded.recordPlay(1);
+    expect((await upgraded.playStats())[1]!.count, 1);
   });
 }

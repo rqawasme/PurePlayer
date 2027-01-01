@@ -47,6 +47,11 @@
             </intent-filter>
         </activity>
 
+        <!-- Lists PurePlayer as a media app in Android Auto. -->
+        <meta-data
+            android:name="com.google.android.gms.car.application"
+            android:resource="@xml/automotive_app_desc" />
+
         <!-- audio_service: the foreground service that owns playback and the
              media notification once the app leaves the foreground. -->
         <service
