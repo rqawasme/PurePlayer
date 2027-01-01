@@ -4,10 +4,12 @@ import 'package:audio_service/audio_service.dart';
 import 'package:audio_session/audio_session.dart';
 import 'package:just_audio/just_audio.dart';
 
+import '../models/play_queue.dart';
 import '../models/playback_mode.dart';
 import '../models/player_source.dart';
 import '../models/track.dart';
 import 'media_store_service.dart';
+import 'queue_shuffle_order.dart';
 
 /// Owns the single [AudioPlayer] and bridges it to the platform's media
 /// session, which is what gives PurePlayer notification and lock-screen
@@ -17,7 +19,22 @@ class PurePlayerAudioHandler extends BaseAudioHandler
   PurePlayerAudioHandler(this._mediaStore);
 
   final MediaStoreService _mediaStore;
-  final AudioPlayer _player = AudioPlayer();
+
+  /// Skips past unreadable files by itself, but pauses after several in a row
+  /// so that a whole missing folder does not race through the queue.
+  final AudioPlayer _player = AudioPlayer(maxSkipsOnError: 5);
+
+  final StreamController<Track> _failedTracks = StreamController.broadcast();
+  final StreamController<bool> _trackEnded = StreamController.broadcast();
+
+  QueueShuffleOrder _shuffleOrder = QueueShuffleOrder();
+
+  /// The last queue edit, which the next one waits for; see [_edit].
+  Future<void> _lastEdit = Future.value();
+
+  /// Counts [loadQueue] calls, so an overtaken one can tell.
+  int _loadCount = 0;
+  bool _loading = false;
 
   /// The queue as [Track]s, kept parallel to [queue] so the UI does not have to
   /// round-trip through [MediaItem] to get at the original metadata.
@@ -31,6 +48,36 @@ class PurePlayerAudioHandler extends BaseAudioHandler
 
   /// Where the current queue came from, or `null` if nothing is loaded.
   PlaybackSource? get source => _source;
+
+  /// True while a new queue is being loaded, when the player's index and
+  /// position may still describe the old one.
+  bool get isLoading => _loading;
+
+  /// Tracks that could not be played and were skipped.
+  Stream<Track> get failedTracks => _failedTracks.stream;
+
+  /// Fires when a track plays to its end: true if playback moved on (or looped)
+  /// to another, false if that was the end of the queue.
+  Stream<bool> get trackEnded => _trackEnded.stream;
+
+  /// The queue in play order, updated on every edit, skip and shuffle.
+  Stream<PlayQueue> get playQueue => _player.sequenceStateStream.map((state) {
+    final sequence = state.sequence;
+    final order = state.shuffleModeEnabled
+        ? state.shuffleIndices
+        : [for (var i = 0; i < sequence.length; i++) i];
+    return PlayQueue(
+      entries: [
+        for (final index in order)
+          QueueEntry(
+            id: sequence[index],
+            index: index,
+            track: sequence[index].tag as Track,
+          ),
+      ],
+      position: order.indexOf(state.currentIndex ?? -1),
+    );
+  });
 
   /// Shuffle and repeat as the player currently has them. The player is the
   /// single source of truth for both, so a change made from the notification
@@ -58,10 +105,28 @@ class PurePlayerAudioHandler extends BaseAudioHandler
         .map((_) => _toPlaybackState())
         .listen(playbackState.add, onError: (Object _) {});
 
-    // just_audio 0.10 moved player errors off playbackEventStream. Swallowing
-    // them here keeps a single unreadable file from tearing down the stream and
-    // freezing the notification.
-    _player.errorStream.listen((_) {});
+    // The player does the skipping (see [_player]); this only reports it.
+    _player.errorStream.listen((error) {
+      final index = error.index ?? _player.currentIndex;
+      if (index != null && index >= 0 && index < _tracks.length) {
+        _failedTracks.add(_tracks[index]);
+      }
+    });
+
+    _player.positionDiscontinuityStream.listen((change) {
+      // Editing the queue around the current track can look like an advance
+      // too, but only a real one lands at the start of a track.
+      if (change.reason == PositionDiscontinuityReason.autoAdvance &&
+          _player.position < const Duration(seconds: 2)) {
+        _trackEnded.add(true);
+      }
+    });
+
+    // just_audio stays "playing" at the end of the queue, with nothing left to
+    // play. Rewind and pause instead, so the play button works again.
+    _player.processingStateStream
+        .where((state) => state == ProcessingState.completed)
+        .listen((_) => unawaited(_rewindQueue()));
 
     _player.currentIndexStream.listen((index) {
       final items = queue.value;
@@ -80,6 +145,33 @@ class PurePlayerAudioHandler extends BaseAudioHandler
       }
     });
   }
+
+  Future<void> _rewindQueue() async {
+    _trackEnded.add(false);
+    await _player.pause();
+    await _player.seek(
+      Duration.zero,
+      index: _player.effectiveIndices.firstOrNull,
+    );
+  }
+
+  /// Starts playback without waiting for it to finish.
+  ///
+  /// [AudioPlayer.play] only completes once playback pauses or ends, so
+  /// awaiting it would hold up whatever comes next for the length of a song.
+  /// Failures arrive through [failedTracks].
+  void _startPlaying() => unawaited(_player.play().catchError((Object _) {}));
+
+  /// Runs queue edits one at a time. Each works from indices that the one
+  /// before it may change.
+  Future<void> _edit(Future<void> Function() action) {
+    final result = _lastEdit.then((_) => action());
+    _lastEdit = result.catchError((Object _) {});
+    return result;
+  }
+
+  AudioSource _toSource(Track track) =>
+      AudioSource.file(track.path, tag: track);
 
   /// Replaces the queue with [tracks] and cues [initialIndex].
   ///
@@ -111,19 +203,55 @@ class PurePlayerAudioHandler extends BaseAudioHandler
     mediaItem.add(items[index]);
     unawaited(_attachArtwork(index));
 
-    await _player.setAudioSources(
-      [for (final track in tracks) AudioSource.file(track.path)],
-      initialIndex: index,
-      initialPosition: initialPosition,
-    );
+    final load = ++_loadCount;
+    _loading = true;
+    try {
+      // Loading rolls the new shuffle order, with the cued track first.
+      await _player.setAudioSources(
+        [for (final track in tracks) _toSource(track)],
+        initialIndex: index,
+        initialPosition: initialPosition,
+        shuffleOrder: _shuffleOrder = QueueShuffleOrder(),
+      );
+    } on PlayerInterruptedException {
+      // The user already picked something else, which is now loading.
+      return;
+    } on PlayerException {
+      // The first file is unreadable. Carry on: the player skips to the next.
+    } finally {
+      if (load == _loadCount) _loading = false;
+    }
 
-    // A new queue arrives in its natural order, so the shuffle order has to be
-    // re-rolled — otherwise shuffle would stay on but replay the old sequence.
-    // The re-roll keeps the cued track first, so playback starts where asked.
-    if (_player.shuffleModeEnabled) await _player.shuffle();
-
-    if (autoPlay) await _player.play();
+    if (autoPlay && load == _loadCount) _startPlaying();
   }
+
+  /// Queues [tracks] right after the current one, or plays them if nothing is
+  /// queued.
+  Future<void> playNext(List<Track> tracks) => _insert(tracks, next: true);
+
+  /// Queues [tracks] after everything else, or plays them if nothing is queued.
+  Future<void> addToQueue(List<Track> tracks) => _insert(tracks, next: false);
+
+  Future<void> _insert(List<Track> tracks, {required bool next}) =>
+      _edit(() async {
+        if (tracks.isEmpty) return;
+        final current = _player.currentIndex;
+        if (_tracks.isEmpty || current == null) {
+          return loadQueue(tracks, source: const LibrarySource());
+        }
+
+        final index = next ? current + 1 : _tracks.length;
+        _tracks = List.unmodifiable([..._tracks]..insertAll(index, tracks));
+        queue.add([...queue.value]..insertAll(index, tracks.map(_toMediaItem)));
+
+        if (next) {
+          _shuffleOrder.insertPosition =
+              _shuffleOrder.indices.indexOf(current) + 1;
+        }
+        await _player.insertAudioSources(index, [
+          for (final track in tracks) _toSource(track),
+        ]);
+      });
 
   Future<void> clearQueue() async {
     _tracks = const [];
@@ -135,7 +263,7 @@ class PurePlayerAudioHandler extends BaseAudioHandler
   }
 
   /// Moves a queue entry, mirroring a drag-and-drop reorder in a playlist.
-  Future<void> moveTrack(int oldIndex, int newIndex) async {
+  Future<void> moveTrack(int oldIndex, int newIndex) => _edit(() async {
     if (oldIndex < 0 || oldIndex >= _tracks.length) return;
     final target = newIndex.clamp(0, _tracks.length - 1);
     if (target == oldIndex) return;
@@ -148,12 +276,40 @@ class PurePlayerAudioHandler extends BaseAudioHandler
     items.insert(target, items.removeAt(oldIndex));
     queue.add(items);
 
+    // A shuffled queue plays in its own order, which this should not disturb.
+    _shuffleOrder.insertPosition = _shuffleOrder.indices.indexOf(oldIndex);
     await _player.moveAudioSource(oldIndex, target);
+  });
+
+  /// Moves an entry within the play order: with shuffle off that is the queue
+  /// itself, with shuffle on only the shuffled order changes.
+  Future<void> moveInPlayOrder(int from, int to) {
+    if (!_player.shuffleModeEnabled) return moveTrack(from, to);
+    return _edit(() async {
+      final order = [..._shuffleOrder.indices];
+      if (from < 0 || from >= order.length || from == to) return;
+      order.insert(to.clamp(0, order.length - 1), order.removeAt(from));
+      _shuffleOrder.arrange(order);
+      await _player.shuffle();
+    });
   }
 
-  /// Removes the entry at [index], mirroring a removal from a playlist.
-  Future<void> removeTrackAt(int index) async {
+  /// Drops everything except the current track.
+  Future<void> clearAllButCurrent() => _edit(() async {
+    final index = _player.currentIndex;
+    if (index == null || index >= _tracks.length) return;
+
+    final end = _tracks.length;
+    _tracks = List.unmodifiable([_tracks[index]]);
+    queue.add([queue.value[index]]);
+    if (index + 1 < end) await _player.removeAudioSourceRange(index + 1, end);
+    if (index > 0) await _player.removeAudioSourceRange(0, index);
+  });
+
+  /// Removes the entry at [index].
+  Future<void> removeTrackAt(int index) => _edit(() async {
     if (index < 0 || index >= _tracks.length) return;
+    final wasCurrent = index == _player.currentIndex;
 
     final tracks = [..._tracks]..removeAt(index);
     _tracks = List.unmodifiable(tracks);
@@ -166,15 +322,26 @@ class PurePlayerAudioHandler extends BaseAudioHandler
       _source = null;
       mediaItem.add(null);
       await _player.stop();
+    } else if (wasCurrent) {
+      // The next track slides into the same index, so the index stream stays
+      // silent and the notification would keep showing the removed one.
+      final current = _player.currentIndex ?? 0;
+      if (current < items.length) {
+        mediaItem.add(items[current]);
+        unawaited(_attachArtwork(current));
+      }
     }
-  }
+  });
 
   /// Turns shuffle on or off for the current queue.
   ///
   /// Switching it on re-rolls the order rather than reusing the last one, so
   /// two shuffles of the same playlist do not play the same sequence.
   Future<void> setShuffleEnabled(bool enabled) async {
-    if (enabled && _tracks.isNotEmpty) await _player.shuffle();
+    if (enabled && !_player.shuffleModeEnabled && _tracks.isNotEmpty) {
+      _shuffleOrder.reroll();
+      await _player.shuffle();
+    }
     await _player.setShuffleModeEnabled(enabled);
     playbackState.add(_toPlaybackState());
   }
@@ -282,7 +449,7 @@ class PurePlayerAudioHandler extends BaseAudioHandler
   // ------------------------------------------------- audio_service overrides
 
   @override
-  Future<void> play() => _player.play();
+  Future<void> play() async => _startPlaying();
 
   @override
   Future<void> pause() => _player.pause();
@@ -313,7 +480,7 @@ class PurePlayerAudioHandler extends BaseAudioHandler
   Future<void> skipToQueueItem(int index) async {
     if (index < 0 || index >= _tracks.length) return;
     await _player.seek(Duration.zero, index: index);
-    await _player.play();
+    _startPlaying();
   }
 
   @override
@@ -322,5 +489,9 @@ class PurePlayerAudioHandler extends BaseAudioHandler
     await super.stop();
   }
 
-  Future<void> dispose() => _player.dispose();
+  Future<void> dispose() async {
+    await _player.dispose();
+    await _failedTracks.close();
+    await _trackEnded.close();
+  }
 }

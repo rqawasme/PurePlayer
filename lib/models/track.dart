@@ -18,6 +18,9 @@ class Track {
     required this.path,
     required this.dateAdded,
     this.size = 0,
+    this.trackNumber = 0,
+    this.genre,
+    this.albumArtist,
   });
 
   /// `MediaStore.Audio.Media._ID`. Stable for as long as the file is indexed.
@@ -37,6 +40,28 @@ class Track {
   /// File size in bytes. Zero when unknown (e.g. restored from a playlist row).
   final int size;
 
+  /// `MediaStore.Audio.Media.TRACK`: the track number, with multi-disc albums
+  /// encoded as `disc * 1000 + track`. Zero when untagged. Sorting on the raw
+  /// value therefore orders by disc, then track.
+  final int trackNumber;
+
+  /// Null when untagged, and for tracks restored from a playlist row.
+  final String? genre;
+  final String? albumArtist;
+
+  /// The containing directory, without a trailing slash.
+  String get folder {
+    final slash = path.lastIndexOf('/');
+    return slash > 0 ? path.substring(0, slash) : '/';
+  }
+
+  /// Upper-case file extension, e.g. `FLAC`. Empty when there is none.
+  String get format {
+    final name = path.split('/').last;
+    final dot = name.lastIndexOf('.');
+    return dot > 0 ? name.substring(dot + 1).toUpperCase() : '';
+  }
+
   DateTime get dateAddedTime =>
       DateTime.fromMillisecondsSinceEpoch(dateAdded * 1000);
 
@@ -45,6 +70,11 @@ class Track {
     final text = (value as String?)?.trim();
     if (text == null || text.isEmpty || text == '<unknown>') return fallback;
     return text;
+  }
+
+  static String? _optional(Object? value) {
+    final text = _clean(value, '');
+    return text.isEmpty ? null : text;
   }
 
   /// Builds a track from the map returned by the `queryTracks` platform call.
@@ -62,6 +92,9 @@ class Track {
       path: path,
       dateAdded: (map['dateAdded'] as num?)?.toInt() ?? 0,
       size: (map['size'] as num?)?.toInt() ?? 0,
+      trackNumber: (map['trackNumber'] as num?)?.toInt() ?? 0,
+      genre: _optional(map['genre']),
+      albumArtist: _optional(map['albumArtist']),
     );
   }
 
@@ -118,3 +151,13 @@ String formatDuration(Duration duration) {
   if (hours > 0) return '$hours:${minutes.toString().padLeft(2, '0')}:$ss';
   return '$minutes:$ss';
 }
+
+/// Human-readable file size, e.g. `8.4 MB`.
+String formatFileSize(int bytes) {
+  if (bytes < 1024) return '$bytes B';
+  if (bytes < 1024 * 1024) return '${(bytes / 1024).round()} KB';
+  return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+}
+
+/// `1 track`, `12 tracks`.
+String trackCountLabel(int count) => count == 1 ? '1 track' : '$count tracks';

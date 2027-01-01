@@ -2,6 +2,7 @@ package com.pureplayer.app
 
 import android.Manifest
 import android.app.Activity
+import android.content.ClipData
 import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
@@ -76,6 +77,14 @@ class MediaStorePlugin(private val activity: Activity) : MethodChannel.MethodCal
                     result.error("bad_args", "songId is required", null)
                 } else {
                     runAsync(result) { loadArtwork(songId, albumId, size) }
+                }
+            }
+            "shareTrack" -> {
+                val songId = call.argument<Number>("songId")?.toLong()
+                if (songId == null) {
+                    result.error("bad_args", "songId is required", null)
+                } else {
+                    result.success(shareTrack(songId, call.argument<String>("title")))
                 }
             }
             else -> result.notImplemented()
@@ -163,17 +172,52 @@ class MediaStorePlugin(private val activity: Activity) : MethodChannel.MethodCal
         false
     }
 
+    // ------------------------------------------------------------------ share
+
+    /**
+     * Opens the system share sheet for one track.
+     *
+     * Hands over the `content://` URI with a temporary read grant rather than a
+     * file path, which other apps are not allowed to open. Returns false when
+     * the track is no longer indexed or nothing can receive it.
+     */
+    private fun shareTrack(songId: Long, title: String?): Boolean = try {
+        val uri = ContentUris.withAppendedId(audioCollection, songId)
+        val type = context.contentResolver.getType(uri)
+        if (type == null) {
+            false
+        } else {
+            val send = Intent(Intent.ACTION_SEND).apply {
+                this.type = type
+                putExtra(Intent.EXTRA_STREAM, uri)
+                if (title != null) putExtra(Intent.EXTRA_TITLE, title)
+                // The read grant only reaches the chosen app through clipData.
+                clipData = ClipData.newRawUri(title, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            activity.startActivity(Intent.createChooser(send, null))
+            true
+        }
+    } catch (_: Throwable) {
+        false
+    }
+
     // ---------------------------------------------------------------- library
 
-    private fun queryTracks(): List<Map<String, Any?>> {
-        val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+    private val audioCollection: Uri
+        get() = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
         } else {
             @Suppress("DEPRECATION")
             MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
         }
 
-        val projection = arrayOf(
+    private fun queryTracks(): List<Map<String, Any?>> {
+        // Genre and album artist only became ordinary columns in API 30.
+        val hasTagColumns = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+        val legacyGenres = if (hasTagColumns) emptyMap() else queryLegacyGenres()
+
+        val projection = mutableListOf(
             MediaStore.Audio.Media._ID,
             MediaStore.Audio.Media.TITLE,
             MediaStore.Audio.Media.ARTIST,
@@ -183,18 +227,27 @@ class MediaStorePlugin(private val activity: Activity) : MethodChannel.MethodCal
             MediaStore.Audio.Media.DATA,
             MediaStore.Audio.Media.DATE_ADDED,
             MediaStore.Audio.Media.SIZE,
+            MediaStore.Audio.Media.TRACK,
         )
+        if (hasTagColumns) {
+            projection += MediaStore.Audio.Media.GENRE
+            projection += MediaStore.Audio.Media.ALBUM_ARTIST
+        }
 
-        // MP3 only, per the app's remit. The MIME check is authoritative; the
-        // extension check catches files the indexer typed loosely.
+        // Only formats the player can decode, so that nothing is listed that
+        // would fail when tapped. The MIME type is the main check; the extension
+        // catches files the indexer typed loosely. LIKE ignores ASCII case.
+        val typeClauses =
+            List(MIME_TYPES.size) { "${MediaStore.Audio.Media.MIME_TYPE} = ?" } +
+                List(EXTENSIONS.size) { "${MediaStore.Audio.Media.DATA} LIKE ?" }
         val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0 AND " +
-            "(${MediaStore.Audio.Media.MIME_TYPE} = ? OR ${MediaStore.Audio.Media.DATA} LIKE ?)"
-        val selectionArgs = arrayOf("audio/mpeg", "%.mp3")
+            typeClauses.joinToString(" OR ", "(", ")")
+        val selectionArgs = (MIME_TYPES + EXTENSIONS.map { "%.$it" }).toTypedArray()
 
         val tracks = mutableListOf<Map<String, Any?>>()
         context.contentResolver.query(
-            collection,
-            projection,
+            audioCollection,
+            projection.toTypedArray(),
             selection,
             selectionArgs,
             "${MediaStore.Audio.Media.TITLE} COLLATE NOCASE ASC",
@@ -209,10 +262,17 @@ class MediaStorePlugin(private val activity: Activity) : MethodChannel.MethodCal
             val dateColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_ADDED)
             val sizeColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.SIZE)
 
+            val trackColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TRACK)
+            val genreColumn =
+                if (hasTagColumns) cursor.getColumnIndex(MediaStore.Audio.Media.GENRE) else -1
+            val albumArtistColumn =
+                if (hasTagColumns) cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM_ARTIST) else -1
+
             while (cursor.moveToNext()) {
+                val id = cursor.getLong(idColumn)
                 val path = cursor.getString(dataColumn) ?: continue
                 tracks += mapOf(
-                    "id" to cursor.getLong(idColumn),
+                    "id" to id,
                     "title" to cursor.getString(titleColumn),
                     "artist" to cursor.getString(artistColumn),
                     "album" to cursor.getString(albumColumn),
@@ -221,10 +281,49 @@ class MediaStorePlugin(private val activity: Activity) : MethodChannel.MethodCal
                     "path" to path,
                     "dateAdded" to cursor.getLong(dateColumn),
                     "size" to cursor.getLong(sizeColumn),
+                    "trackNumber" to cursor.getInt(trackColumn),
+                    "genre" to
+                        if (genreColumn >= 0) cursor.getString(genreColumn) else legacyGenres[id],
+                    "albumArtist" to
+                        if (albumArtistColumn >= 0) cursor.getString(albumArtistColumn) else null,
                 )
             }
         }
         return tracks
+    }
+
+    /**
+     * Track id to genre name for API 29 and below, where genres live in a table
+     * of their own. A failure only costs the genre tab, never the library.
+     */
+    @Suppress("DEPRECATION")
+    private fun queryLegacyGenres(): Map<Long, String> {
+        val genres = mutableMapOf<Long, String>()
+        try {
+            context.contentResolver.query(
+                MediaStore.Audio.Genres.EXTERNAL_CONTENT_URI,
+                arrayOf(MediaStore.Audio.Genres._ID, MediaStore.Audio.Genres.NAME),
+                null,
+                null,
+                null,
+            )?.use { cursor ->
+                while (cursor.moveToNext()) {
+                    val name = cursor.getString(1) ?: continue
+                    context.contentResolver.query(
+                        MediaStore.Audio.Genres.Members.getContentUri("external", cursor.getLong(0)),
+                        arrayOf(MediaStore.Audio.Genres.Members.AUDIO_ID),
+                        null,
+                        null,
+                        null,
+                    )?.use { members ->
+                        while (members.moveToNext()) genres[members.getLong(0)] = name
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+            // Keep whatever was read before the failure.
+        }
+        return genres
     }
 
     /**
@@ -235,10 +334,7 @@ class MediaStorePlugin(private val activity: Activity) : MethodChannel.MethodCal
      */
     private fun loadArtwork(songId: Long, albumId: Long?, size: Int): ByteArray? {
         val bitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val songUri = ContentUris.withAppendedId(
-                MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL),
-                songId,
-            )
+            val songUri = ContentUris.withAppendedId(audioCollection, songId)
             try {
                 context.contentResolver.loadThumbnail(songUri, Size(size, size), null)
             } catch (_: Throwable) {
@@ -271,6 +367,26 @@ class MediaStorePlugin(private val activity: Activity) : MethodChannel.MethodCal
         const val CHANNEL = "com.pureplayer.app/media_store"
         const val DEFAULT_ART_SIZE = 256
         const val JPEG_QUALITY = 85
+
+        val MIME_TYPES = listOf(
+            "audio/mpeg",
+            "audio/mp3",
+            "audio/flac",
+            "audio/x-flac",
+            "audio/mp4",
+            "audio/x-m4a",
+            "audio/m4a",
+            "audio/aac",
+            "audio/aac-adts",
+            "audio/ogg",
+            "application/ogg",
+            "audio/vorbis",
+            "audio/opus",
+            "audio/wav",
+            "audio/x-wav",
+        )
+        val EXTENSIONS =
+            listOf("mp3", "flac", "m4a", "aac", "ogg", "oga", "opus", "wav")
 
         const val PREFERENCES = "pureplayer_permissions"
         const val KEY_HAS_REQUESTED = "has_requested_audio_permission"

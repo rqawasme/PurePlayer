@@ -1,25 +1,26 @@
 # PurePlayer
 
-A simple, ad-free local MP3 player for Android. No ads, no analytics, no
+A simple, ad-free local music player for Android. No ads, no analytics, no
 network calls of any kind — the app does not even declare `INTERNET`
 permission, so the OS enforces that rather than us merely promising it.
 
 ## Features
 
-- Scans the device for MP3s straight from `MediaStore`
-- Card-based library with album-art thumbnails, title, artist and duration
-- Search across title / artist / album, and sort by title, artist, date added
-  or duration
-- Playback screen with play/pause, next/previous, and a scrub bar showing
-  position and duration
-- Shuffle and repeat (off / all / one), toggled from the player screen and
-  reflected in the media session
-- Play a playlist in its listed order or shuffled, and shuffle the whole
-  library from the library screen
+- Plays MP3, FLAC, M4A/AAC, OGG, Opus and WAV, found straight from `MediaStore`
+- Browse by song, album, artist, genre or folder; search within each
+- Sort songs by title, artist, date added or duration
+- Queue screen showing the real play order, shuffle included: drag to reorder,
+  remove, clear, "Play next" and "Add to queue"
+- Shuffle and repeat (off / all / one), reflected in the media session
+- Favourites, kept as a built-in playlist
+- Create, rename and delete playlists; drag-and-drop reordering
+- ⋮ menu on every track: queue, favourite, playlist, go to album or artist,
+  share, details
+- Sleep timer: after a set time, or at the end of the track
+- Light and dark themes, following the device by default
 - Background playback with notification and lock-screen controls
-- Create, rename and delete playlists; add and remove tracks
-- Drag-and-drop reordering within a playlist
-- Playlists, sort choice, shuffle/repeat, and the last queue + position
+- Unreadable files are skipped with a message instead of stopping playback
+- Playlists, sort choice, theme, shuffle/repeat, and the last queue + position
   persist locally
 
 ## Requirements
@@ -70,14 +71,17 @@ going stale.
 
 ```
 lib/
-  models/      Track, Playlist, SortOption, PlaybackSource, PlaybackMode +
-               the pure search/sort functions
+  models/      Track, TrackGroup, Playlist, PlayQueue, SortOption,
+               PlaybackSource, PlaybackMode + the pure search/sort/group
+               functions
   services/    MediaStoreService (platform channel), AppDatabase (sqflite),
-               PurePlayerAudioHandler (just_audio + audio_service)
-  providers/   Riverpod 3 providers: library, playlists, playback
-  screens/     launch, home, library, playlist list/detail, player
-  widgets/     TrackCard, AlbumArt, MiniPlayer, SeekBar, shuffle/repeat
-               buttons, sheets
+               PurePlayerAudioHandler (just_audio + audio_service),
+               QueueShuffleOrder (a shuffle order that can be edited)
+  providers/   Riverpod 3 providers: library, playlists, favourites, playback,
+               sleep timer, theme
+  screens/     launch, home, library, group detail, playlist list/detail,
+               player, queue
+  widgets/     TrackCard, AlbumArt, MiniPlayer, SeekBar, buttons, sheets
 android/app/src/main/kotlin/com/pureplayer/app/
   MediaStorePlugin.kt   MediaStore query + album-art thumbnails
   MainActivity.kt       extends AudioServiceActivity
@@ -101,8 +105,8 @@ of 24, so no dependency can pin the project's SDK level again.
 The obvious choice, `on_audio_query`, has been unmaintained since 2023: its
 Android module ships no `namespace` and pins AGP 4.1.3, which does not build
 against the Android Gradle Plugin this project uses. Rather than depend on a
-community fork of an abandoned package, the ~180 lines of `MediaStorePlugin.kt`
-query `MediaStore.Audio` directly and pull album art via `loadThumbnail` on API
+community fork of an abandoned package, `MediaStorePlugin.kt`
+queries `MediaStore.Audio` directly and pulls album art via `loadThumbnail` on API
 29+, with the legacy `albumart` content path as a fallback.
 
 ## Tests
@@ -112,11 +116,18 @@ flutter analyze
 flutter test
 ```
 
-54 tests cover the search/sort logic, the shuffle/repeat model and its
-persistence format, the sqflite DAO (run against real SQLite through
-`sqflite_common_ffi`, including playlist reordering and cascade deletes), the
-`MediaStore` channel mapping, permission-status decoding, artwork caching, and
-the `TrackCard` and shuffle/repeat button rendering.
+The tests cover the search, sort and grouping logic, the sqflite DAO and its
+schema upgrade (against real SQLite through `sqflite_common_ffi`), the
+`MediaStore` channel mapping, and the widgets. Playback tests run the real
+`AudioPlayer` with only the native decoder faked (`test/support/`), covering the
+queue, shuffle order, resume snapshot, sleep timer and unreadable files.
+
+`test/app_flow_test.dart` walks through the whole app. It can also save a
+picture of each screen:
+
+```bash
+SCREENSHOT_DIR=/tmp/shots flutter test --update-goldens test/app_flow_test.dart
+```
 
 CI (`.github/workflows/ci.yml`) runs those on every pull request and also builds a
 debug APK against Android SDK 36, uploading it as a build artifact.

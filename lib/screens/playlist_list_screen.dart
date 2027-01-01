@@ -7,7 +7,7 @@ import '../providers/playlist_providers.dart';
 import '../widgets/add_to_playlist_sheet.dart';
 import 'playlist_detail_screen.dart';
 
-/// Every custom playlist, newest activity first.
+/// Every playlist: Favourites, then the rest by newest activity.
 class PlaylistListScreen extends ConsumerWidget {
   const PlaylistListScreen({super.key});
 
@@ -61,8 +61,7 @@ class _PlaylistCard extends StatelessWidget {
 
     final subtitle = playlist.trackCount == 0
         ? 'Empty'
-        : '${playlist.trackCount} '
-              '${playlist.trackCount == 1 ? "track" : "tracks"} · '
+        : '${trackCountLabel(playlist.trackCount)} · '
               '${formatDuration(playlist.totalDuration)}';
 
     return Card(
@@ -76,7 +75,9 @@ class _PlaylistCard extends StatelessWidget {
             borderRadius: BorderRadius.circular(12),
           ),
           child: Icon(
-            Icons.queue_music_rounded,
+            playlist.isFavourites
+                ? Icons.favorite_rounded
+                : Icons.queue_music_rounded,
             color: scheme.onPrimaryContainer,
           ),
         ),

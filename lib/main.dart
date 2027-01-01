@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'providers/library_providers.dart';
 import 'providers/playback_providers.dart';
+import 'providers/theme_provider.dart';
 import 'screens/launch_screen.dart';
 import 'services/audio_handler.dart';
 import 'services/database.dart';
@@ -45,17 +46,17 @@ Future<void> main() async {
   );
 }
 
-class PurePlayerApp extends StatelessWidget {
+class PurePlayerApp extends ConsumerWidget {
   const PurePlayerApp({super.key});
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     return MaterialApp(
       title: 'PurePlayer',
       debugShowCheckedModeBanner: false,
       theme: AppTheme.light(),
-      // Light mode only, by design — no darkTheme is supplied.
-      themeMode: ThemeMode.light,
+      darkTheme: AppTheme.dark(),
+      themeMode: ref.watch(themeModeProvider),
       home: const LaunchScreen(),
     );
   }

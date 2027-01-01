@@ -57,6 +57,20 @@ class MediaStoreService {
     return rows.map(Track.fromPlatform).toList();
   }
 
+  /// Opens the system share sheet for [track]. False when it cannot be shared,
+  /// e.g. because the file is gone.
+  Future<bool> shareTrack(Track track) async {
+    try {
+      return await _channel.invokeMethod<bool>('shareTrack', {
+            'songId': track.id,
+            'title': track.title,
+          }) ??
+          false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
   /// Album art for [track], or `null` when it has none.
   ///
   /// Results are memoised — including the `null` misses, which are otherwise

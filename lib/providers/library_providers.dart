@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/library_permission.dart';
 import '../models/sort_option.dart';
 import '../models/track.dart';
+import '../models/track_group.dart';
 import '../services/database.dart';
 import '../services/media_store_service.dart';
 
@@ -49,7 +50,7 @@ class PermissionNotifier extends AsyncNotifier<LibraryPermission> {
   Future<void> openSettings() => ref.read(mediaStoreProvider).openAppSettings();
 }
 
-/// Every MP3 the device has indexed, newest scan wins.
+/// Every playable track the device has indexed, newest scan wins.
 ///
 /// Resolves to an empty list rather than an error when permission is missing —
 /// the launch screen already surfaces that case, and an error here would only
@@ -123,6 +124,12 @@ class SortOptionNotifier extends Notifier<SortOption> {
     );
   }
 }
+
+/// The whole library split into albums, artists, genres or folders.
+final trackGroupsProvider = Provider.family<List<TrackGroup>, GroupKind>(
+  (ref, kind) =>
+      groupTracks(ref.watch(libraryProvider).value ?? const <Track>[], kind),
+);
 
 /// The library as the list actually renders it: searched, then sorted.
 final visibleTracksProvider = Provider<List<Track>>((ref) {

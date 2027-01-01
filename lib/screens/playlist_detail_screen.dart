@@ -9,6 +9,8 @@ import '../models/track.dart';
 import '../providers/playback_providers.dart';
 import '../providers/playlist_providers.dart';
 import '../widgets/add_to_playlist_sheet.dart';
+import '../widgets/play_shuffle_bar.dart';
+import '../widgets/track_actions_sheet.dart';
 import '../widgets/track_card.dart';
 
 /// One playlist's contents, reorderable by drag and drop.
@@ -75,17 +77,19 @@ class PlaylistDetailScreen extends ConsumerWidget {
       appBar: AppBar(
         title: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis),
         actions: [
-          PopupMenuButton<String>(
-            onSelected: (value) => switch (value) {
-              'rename' => _rename(context, ref, name),
-              'delete' => _delete(context, ref, name),
-              _ => null,
-            },
-            itemBuilder: (_) => const [
-              PopupMenuItem(value: 'rename', child: Text('Rename')),
-              PopupMenuItem(value: 'delete', child: Text('Delete playlist')),
-            ],
-          ),
+          // Favourites is built in, so it has no name or lifetime to manage.
+          if (playlist != null && !playlist.isFavourites)
+            PopupMenuButton<String>(
+              onSelected: (value) => switch (value) {
+                'rename' => _rename(context, ref, name),
+                'delete' => _delete(context, ref, name),
+                _ => null,
+              },
+              itemBuilder: (_) => const [
+                PopupMenuItem(value: 'rename', child: Text('Rename')),
+                PopupMenuItem(value: 'delete', child: Text('Delete playlist')),
+              ],
+            ),
         ],
       ),
       body: switch (entries) {
@@ -127,7 +131,7 @@ class _EntryList extends ConsumerWidget {
 
     return Column(
       children: [
-        _PlaybackBar(playlistId: playlistId, playable: playable),
+        PlayShuffleBar(tracks: playable, source: PlaylistSource(playlistId)),
         Expanded(child: _buildList(ref, playable)),
       ],
     );
@@ -185,60 +189,19 @@ class _EntryList extends ConsumerWidget {
                   );
             },
             trailing: IconButton(
-              tooltip: 'Remove from playlist',
-              icon: const Icon(Icons.remove_circle_outline_rounded),
-              onPressed: () => ref
-                  .read(playlistControllerProvider)
-                  .removeTrack(playlistId, entry.track.id),
+              tooltip: 'More',
+              icon: const Icon(Icons.more_vert_rounded),
+              onPressed: () => TrackActionsSheet.show(
+                context,
+                entry.track,
+                onRemoveFromPlaylist: () => ref
+                    .read(playlistControllerProvider)
+                    .removeTrack(playlistId, entry.track.id),
+              ),
             ),
           ),
         );
       },
-    );
-  }
-}
-
-/// "Play in order" and "Shuffle" for the whole playlist.
-///
-/// Both start the playlist from scratch: Play keeps the listed order and turns
-/// shuffle off, Shuffle turns it on and re-rolls the order.
-class _PlaybackBar extends ConsumerWidget {
-  const _PlaybackBar({required this.playlistId, required this.playable});
-
-  final int playlistId;
-  final List<Track> playable;
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final enabled = playable.isNotEmpty;
-    final controller = ref.read(playbackControllerProvider);
-    final source = PlaylistSource(playlistId);
-
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
-      child: Row(
-        children: [
-          Expanded(
-            child: FilledButton.icon(
-              onPressed: enabled
-                  ? () => controller.playInOrder(playable, source: source)
-                  : null,
-              icon: const Icon(Icons.play_arrow_rounded),
-              label: const Text('Play'),
-            ),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: OutlinedButton.icon(
-              onPressed: enabled
-                  ? () => controller.shufflePlay(playable, source: source)
-                  : null,
-              icon: const Icon(Icons.shuffle_rounded),
-              label: const Text('Shuffle'),
-            ),
-          ),
-        ],
-      ),
     );
   }
 }

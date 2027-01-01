@@ -13,6 +13,7 @@ class Playlist {
     required this.updatedAt,
     this.trackCount = 0,
     this.totalDuration = Duration.zero,
+    this.isFavourites = false,
   });
 
   final int id;
@@ -21,6 +22,12 @@ class Playlist {
   final int updatedAt;
   final int trackCount;
   final Duration totalDuration;
+
+  /// The built-in Favourites list, which cannot be renamed or deleted.
+  final bool isFavourites;
+
+  /// Value of the `kind` column that marks the Favourites playlist.
+  static const favouritesKind = 'favourites';
 
   factory Playlist.fromDbMap(Map<String, Object?> map) => Playlist(
     id: (map['id'] as num).toInt(),
@@ -31,6 +38,7 @@ class Playlist {
     totalDuration: Duration(
       milliseconds: (map['total_duration_ms'] as num?)?.toInt() ?? 0,
     ),
+    isFavourites: map['kind'] == favouritesKind,
   );
 
   @override

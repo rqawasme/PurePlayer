@@ -14,7 +14,7 @@ class AppDatabase {
   AppDatabase({this.factoryOverride, this.pathOverride});
 
   static const fileName = 'pureplayer.db';
-  static const _schemaVersion = 1;
+  static const _schemaVersion = 2;
 
   /// Key under which the library sort choice is stored in `app_state`.
   static const sortStateKey = 'library_sort';
@@ -24,6 +24,9 @@ class AppDatabase {
 
   /// Key under which the shuffle/repeat choice is stored in `app_state`.
   static const playbackModeStateKey = 'playback_mode';
+
+  /// Key under which the light/dark theme choice is stored in `app_state`.
+  static const themeModeStateKey = 'theme_mode';
 
   /// Injected by tests so the schema can be exercised against desktop SQLite.
   final DatabaseFactory? factoryOverride;
@@ -70,9 +73,11 @@ class AppDatabase {
               id INTEGER PRIMARY KEY AUTOINCREMENT,
               name TEXT NOT NULL,
               created_at INTEGER NOT NULL,
-              updated_at INTEGER NOT NULL
+              updated_at INTEGER NOT NULL,
+              kind TEXT
             )
           ''');
+          batch.execute(_createKindIndex);
           batch.execute('''
             CREATE TABLE playlist_items (
               id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -107,9 +112,20 @@ class AppDatabase {
           ''');
           await batch.commit(noResult: true);
         },
+        onUpgrade: (db, oldVersion, newVersion) async {
+          if (oldVersion < 2) {
+            await db.execute('ALTER TABLE playlists ADD COLUMN kind TEXT');
+            await db.execute(_createKindIndex);
+          }
+        },
       ),
     );
   }
+
+  /// At most one playlist of each built-in kind. User playlists have a null
+  /// kind, and SQLite treats nulls as distinct.
+  static const _createKindIndex =
+      'CREATE UNIQUE INDEX idx_playlists_kind ON playlists (kind)';
 
   Future<void> close() async {
     await _database?.close();
@@ -124,13 +140,13 @@ class AppDatabase {
   Future<List<Playlist>> playlists() async {
     final db = await database;
     final rows = await db.rawQuery('''
-      SELECT p.id, p.name, p.created_at, p.updated_at,
+      SELECT p.id, p.name, p.created_at, p.updated_at, p.kind,
              COUNT(i.id) AS track_count,
              COALESCE(SUM(i.duration_ms), 0) AS total_duration_ms
       FROM playlists p
       LEFT JOIN playlist_items i ON i.playlist_id = p.id
       GROUP BY p.id
-      ORDER BY p.updated_at DESC
+      ORDER BY p.kind IS NULL, p.updated_at DESC
     ''');
     return rows.map(Playlist.fromDbMap).toList();
   }
@@ -161,6 +177,46 @@ class AppDatabase {
     await db.delete('playlists', where: 'id = ?', whereArgs: [playlistId]);
   }
 
+  /// Adds [track] to Favourites, or removes it if it is already there.
+  ///
+  /// The playlist is created on first use. Returns its id and whether the
+  /// track is now a favourite.
+  Future<({int playlistId, bool isFavourite})> toggleFavourite(
+    Track track,
+  ) async {
+    final db = await database;
+    return db.transaction((txn) async {
+      final rows = await txn.query(
+        'playlists',
+        columns: ['id'],
+        where: 'kind = ?',
+        whereArgs: [Playlist.favouritesKind],
+      );
+      final now = _now();
+      final playlistId = rows.isNotEmpty
+          ? (rows.first['id'] as num).toInt()
+          : await txn.insert('playlists', {
+              'name': 'Favourites',
+              'created_at': now,
+              'updated_at': now,
+              'kind': Playlist.favouritesKind,
+            });
+
+      final removed = await txn.delete(
+        'playlist_items',
+        where: 'playlist_id = ? AND track_id = ?',
+        whereArgs: [playlistId, track.id],
+      );
+      if (removed > 0) {
+        await _renumber(txn, playlistId);
+      } else {
+        await _append(txn, playlistId, [track]);
+      }
+      await _touch(txn, playlistId);
+      return (playlistId: playlistId, isFavourite: removed == 0);
+    });
+  }
+
   Future<void> _touch(DatabaseExecutor db, int playlistId) => db.update(
     'playlists',
     {'updated_at': _now()},
@@ -188,30 +244,38 @@ class AppDatabase {
   Future<int> addTracks(int playlistId, List<Track> tracks) async {
     if (tracks.isEmpty) return 0;
     final db = await database;
-    var added = 0;
-    await db.transaction((txn) async {
-      final result = await txn.rawQuery(
-        'SELECT COALESCE(MAX(position), -1) AS max_position '
-        'FROM playlist_items WHERE playlist_id = ?',
-        [playlistId],
-      );
-      var position =
-          ((result.first['max_position'] as num?)?.toInt() ?? -1) + 1;
-
-      for (final track in tracks) {
-        final rowId = await txn.insert('playlist_items', {
-          'playlist_id': playlistId,
-          'position': position,
-          ...track.toDbMap(),
-        }, conflictAlgorithm: ConflictAlgorithm.ignore);
-        // insert() returns 0 when the unique index rejected a duplicate.
-        if (rowId != 0) {
-          position++;
-          added++;
-        }
-      }
+    return db.transaction((txn) async {
+      final added = await _append(txn, playlistId, tracks);
       await _touch(txn, playlistId);
+      return added;
     });
+  }
+
+  Future<int> _append(
+    DatabaseExecutor db,
+    int playlistId,
+    List<Track> tracks,
+  ) async {
+    final result = await db.rawQuery(
+      'SELECT COALESCE(MAX(position), -1) AS max_position '
+      'FROM playlist_items WHERE playlist_id = ?',
+      [playlistId],
+    );
+    var position = ((result.first['max_position'] as num?)?.toInt() ?? -1) + 1;
+    var added = 0;
+
+    for (final track in tracks) {
+      final rowId = await db.insert('playlist_items', {
+        'playlist_id': playlistId,
+        'position': position,
+        ...track.toDbMap(),
+      }, conflictAlgorithm: ConflictAlgorithm.ignore);
+      // insert() returns 0 when the unique index rejected a duplicate.
+      if (rowId != 0) {
+        position++;
+        added++;
+      }
+    }
     return added;
   }
 

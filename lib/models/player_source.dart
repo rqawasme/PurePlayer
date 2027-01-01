@@ -1,5 +1,7 @@
 import 'package:flutter/foundation.dart';
 
+import 'track_group.dart';
+
 /// Where the current queue came from.
 ///
 /// Persisted with the resume state, and used to decide whether reordering a
@@ -16,6 +18,14 @@ sealed class PlaybackSource {
     if (value.startsWith('playlist:')) {
       final id = int.tryParse(value.substring('playlist:'.length));
       return id == null ? null : PlaylistSource(id);
+    }
+    if (value.startsWith('group:')) {
+      // Keys may contain colons themselves (folder paths), so split only once.
+      final rest = value.substring('group:'.length);
+      final colon = rest.indexOf(':');
+      if (colon < 0) return null;
+      final kind = GroupKind.values.asNameMap()[rest.substring(0, colon)];
+      return kind == null ? null : GroupSource(kind, rest.substring(colon + 1));
     }
     return null;
   }
@@ -48,4 +58,22 @@ class PlaylistSource extends PlaybackSource {
 
   @override
   int get hashCode => Object.hash('playlist', playlistId);
+}
+
+/// An album, artist, genre or folder.
+class GroupSource extends PlaybackSource {
+  const GroupSource(this.kind, this.key);
+
+  final GroupKind kind;
+  final String key;
+
+  @override
+  String encode() => 'group:${kind.name}:$key';
+
+  @override
+  bool operator ==(Object other) =>
+      other is GroupSource && other.kind == kind && other.key == key;
+
+  @override
+  int get hashCode => Object.hash(kind, key);
 }

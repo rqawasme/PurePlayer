@@ -1,5 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../models/play_queue.dart';
 import '../models/player_source.dart';
 import '../models/playlist.dart';
 import '../models/track.dart';
@@ -58,6 +59,13 @@ class PlaylistController {
     return added;
   }
 
+  /// Returns whether [track] is now a favourite.
+  Future<bool> toggleFavourite(Track track) async {
+    final result = await _db.toggleFavourite(track);
+    _invalidate(result.playlistId);
+    return result.isFavourite;
+  }
+
   Future<void> removeTrack(int playlistId, int trackId) async {
     await _db.removeTrack(playlistId, trackId);
     _invalidate(playlistId);
@@ -82,8 +90,13 @@ class PlaylistController {
     _invalidate(playlistId);
 
     final handler = _ref.read(audioHandlerProvider);
-    if (handler.source == PlaylistSource(playlistId)) {
-      await handler.moveTrack(oldIndex, newIndex);
-    }
+    if (handler.source != PlaylistSource(playlistId)) return;
+    final entries = await _db.entries(playlistId);
+    final move = queueMoveFor(
+      queueIds: [for (final track in handler.tracks) track.id],
+      playlistIds: [for (final entry in entries) entry.track.id],
+      moved: newIndex,
+    );
+    if (move != null) await handler.moveTrack(move.from, move.to);
   }
 }

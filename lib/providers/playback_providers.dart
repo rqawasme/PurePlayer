@@ -5,8 +5,10 @@ import 'dart:math';
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:just_audio/just_audio.dart' show ProcessingState;
 import 'package:rxdart/rxdart.dart';
 
+import '../models/play_queue.dart';
 import '../models/playback_mode.dart';
 import '../models/player_source.dart';
 import '../models/track.dart';
@@ -35,8 +37,10 @@ final currentMediaItemProvider = StreamProvider<MediaItem?>(
   (ref) => ref.watch(audioHandlerProvider).mediaItem,
 );
 
-final queueProvider = StreamProvider<List<MediaItem>>(
-  (ref) => ref.watch(audioHandlerProvider).queue,
+/// Auto-disposing: it rebuilds the whole list on every player event, which is
+/// only worth it while the queue screen is open.
+final playQueueProvider = StreamProvider.autoDispose<PlayQueue>(
+  (ref) => ref.watch(audioHandlerProvider).playQueue,
 );
 
 /// The live shuffle/repeat setting.
@@ -106,9 +110,21 @@ final playbackControllerProvider = Provider<PlaybackController>(
 /// Starts playback and keeps the resume snapshot up to date.
 class PlaybackController {
   PlaybackController(this._ref) {
-    // Registered once here rather than per playback start, which would stack up
-    // a new dispose callback every time the user pressed play.
-    _ref.onDispose(() => _saveTimer?.cancel());
+    // Follows the player rather than this class's own methods, so playback
+    // started or paused from the notification, a headset or the sleep timer is
+    // checkpointed as well.
+    final subscription = _handler.player.playerStateStream
+        .map(
+          (state) =>
+              state.playing &&
+              state.processingState != ProcessingState.completed,
+        )
+        .distinct()
+        .listen(_onPlayingChanged);
+    _ref.onDispose(() {
+      _saveTimer?.cancel();
+      subscription.cancel();
+    });
   }
 
   /// How often the resume snapshot is rewritten while playing. Frequent enough
@@ -133,7 +149,6 @@ class PlaybackController {
   }) async {
     if (tracks.isEmpty) return;
     await _handler.loadQueue(tracks, source: source, initialIndex: index);
-    _startAutosave();
     unawaited(saveResumeState());
   }
 
@@ -197,14 +212,8 @@ class PlaybackController {
   Future<void> togglePlayPause() async {
     if (_handler.player.playing) {
       await _handler.pause();
-      // Pausing is the natural moment to checkpoint — and there is nothing to
-      // track until playback resumes, so the periodic save stops here.
-      _saveTimer?.cancel();
-      _saveTimer = null;
-      await saveResumeState();
     } else {
       await _handler.play();
-      _startAutosave();
     }
   }
 
@@ -213,12 +222,41 @@ class PlaybackController {
     unawaited(saveResumeState());
   }
 
-  void _startAutosave() {
+  Future<void> playNext(List<Track> tracks) async {
+    await _handler.playNext(tracks);
+    unawaited(saveResumeState());
+  }
+
+  Future<void> addToQueue(List<Track> tracks) async {
+    await _handler.addToQueue(tracks);
+    unawaited(saveResumeState());
+  }
+
+  Future<void> removeFromQueue(int index) async {
+    await _handler.removeTrackAt(index);
+    unawaited(saveResumeState());
+  }
+
+  /// Both arguments are positions in [PlayQueue.entries].
+  Future<void> moveInQueue(int from, int to) async {
+    await _handler.moveInPlayOrder(from, to);
+    unawaited(saveResumeState());
+  }
+
+  /// Clears the queue down to the current track.
+  Future<void> clearQueue() async {
+    await _handler.clearAllButCurrent();
+    unawaited(saveResumeState());
+  }
+
+  void _onPlayingChanged(bool playing) {
     _saveTimer?.cancel();
-    _saveTimer = Timer.periodic(
-      _saveInterval,
-      (_) => unawaited(saveResumeState()),
-    );
+    _saveTimer = playing
+        ? Timer.periodic(_saveInterval, (_) => unawaited(saveResumeState()))
+        : null;
+    // Pausing is the natural moment to checkpoint, and there is nothing to
+    // track until playback resumes.
+    if (!playing) unawaited(saveResumeState());
   }
 
   /// Persists the queue as track ids plus the current index and position.
@@ -229,7 +267,7 @@ class PlaybackController {
   Future<void> saveResumeState() async {
     final tracks = _handler.tracks;
     final source = _handler.source;
-    if (tracks.isEmpty || source == null) return;
+    if (tracks.isEmpty || source == null || _handler.isLoading) return;
 
     final snapshot = <String, Object?>{
       'source': source.encode(),
