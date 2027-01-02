@@ -161,5 +161,37 @@ picture of each screen:
 SCREENSHOT_DIR=/tmp/shots flutter test --update-goldens test/app_flow_test.dart
 ```
 
-CI (`.github/workflows/ci.yml`) runs those on every pull request and also builds a
-debug APK against Android SDK 36, uploading it as a build artifact.
+CI (`.github/workflows/ci.yml`) runs those on every pull request and also builds
+the APK against Android SDK 36, uploading it as a build artifact.
+
+## Releases
+
+Every merge to `main` runs the tests, builds a signed APK and publishes it as a
+GitHub release. The newest one is always at
+<https://github.com/rqawasme/PurePlayer/releases/latest/download/PurePlayer.apk>.
+
+The version is the major and minor number from `pubspec.yaml` plus the CI run
+number, so there is nothing to bump by hand.
+
+Android only installs an update signed with the same key as the copy it replaces.
+That key lives in two repository secrets (Settings → Secrets and variables →
+Actions). To set them up once, create a key:
+
+```bash
+keytool -genkeypair -keystore pureplayer.jks -storetype PKCS12 -alias pureplayer -keyalg RSA -keysize 4096 -validity 10000 -dname CN=PurePlayer
+```
+
+then print it as text:
+
+```bash
+base64 < pureplayer.jks | tr -d '\n'
+```
+
+| Secret | Value |
+|---|---|
+| `ANDROID_KEYSTORE_BASE64` | that text |
+| `ANDROID_KEYSTORE_PASSWORD` | the password you chose |
+
+Keep `pureplayer.jks` and its password somewhere safe, and never commit them:
+without them, people would have to uninstall the app, losing their playlists, to
+get another version.
