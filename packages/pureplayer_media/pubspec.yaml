@@ -1,0 +1,20 @@
+name: pureplayer_media
+description: "PurePlayer's own Android code: music library, artwork and documents."
+publish_to: 'none'
+version: 0.1.0
+
+environment:
+  sdk: ^3.13.1
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+# Android only, with no Dart of its own: the app talks to it over channels from
+# lib/services/media_store_service.dart.
+flutter:
+  plugin:
+    platforms:
+      android:
+        package: com.pureplayer.media
+        pluginClass: MediaStorePlugin

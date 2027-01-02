@@ -1,5 +1,5 @@
 name: pureplayer
-description: "PurePlayer — a simple, ad-free local MP3 player for Android."
+description: "PurePlayer — a simple, ad-free local music player for Android."
 publish_to: 'none'
 version: 0.1.0+1
 
@@ -29,6 +29,11 @@ dependencies:
   # just_audio and audio_service; pinned here to keep a single resolved version.
   rxdart: ^0.28.0
 
+  # This app's own Android code. A plugin rather than part of the activity, so
+  # it is there when Android Auto starts the player with no screen open.
+  pureplayer_media:
+    path: packages/pureplayer_media
+
   cupertino_icons: ^1.0.9
 
 dev_dependencies:
@@ -37,6 +42,8 @@ dev_dependencies:
   flutter_lints: ^6.0.0
   # Runs the sqflite schema against desktop SQLite so the DAO is unit-testable.
   sqflite_common_ffi: ^2.4.2+1
+  # Lets tests swap the native player for a fake behind the real AudioPlayer.
+  just_audio_platform_interface: ^4.6.0
 
 flutter:
   uses-material-design: true

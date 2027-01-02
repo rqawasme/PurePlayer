@@ -3,8 +3,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../providers/playback_providers.dart';
 import '../widgets/album_art.dart';
+import '../widgets/favourite_button.dart';
 import '../widgets/playback_mode_buttons.dart';
 import '../widgets/seek_bar.dart';
+import '../widgets/sleep_timer_sheet.dart';
+import '../widgets/track_actions_sheet.dart';
+import 'queue_screen.dart';
+import 'sound_screen.dart';
 
 /// Full-screen now-playing view: art, metadata, scrub bar and transport.
 class PlayerScreen extends ConsumerWidget {
@@ -26,7 +31,29 @@ class PlayerScreen extends ConsumerWidget {
           tooltip: 'Back',
           onPressed: () => Navigator.of(context).maybePop(),
         ),
-        title: const Text('Now playing'),
+        actions: [
+          IconButton(
+            tooltip: 'Sound',
+            icon: const Icon(Icons.tune_rounded),
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(builder: (_) => const SoundScreen()),
+            ),
+          ),
+          const SleepTimerButton(),
+          IconButton(
+            tooltip: 'Queue',
+            icon: const Icon(Icons.queue_music_rounded),
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(builder: (_) => const QueueScreen()),
+            ),
+          ),
+          if (track != null)
+            IconButton(
+              tooltip: 'More',
+              icon: const Icon(Icons.more_vert_rounded),
+              onPressed: () => TrackActionsSheet.show(context, track),
+            ),
+        ],
       ),
       body: track == null
           ? const Center(child: Text('Nothing is playing.'))
@@ -45,24 +72,37 @@ class PlayerScreen extends ConsumerWidget {
                       },
                     ),
                     const SizedBox(height: 36),
-                    Text(
-                      track.title,
-                      textAlign: TextAlign.center,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.headlineSmall?.copyWith(
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    const SizedBox(height: 6),
-                    Text(
-                      track.artist,
-                      textAlign: TextAlign.center,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.titleMedium?.copyWith(
-                        color: scheme.onSurfaceVariant,
-                      ),
+                    Row(
+                      children: [
+                        // Balances the heart, so the title stays centred.
+                        const SizedBox(width: 48),
+                        Expanded(
+                          child: Column(
+                            children: [
+                              Text(
+                                track.title,
+                                textAlign: TextAlign.center,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.headlineSmall?.copyWith(
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+                              Text(
+                                track.artist,
+                                textAlign: TextAlign.center,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.titleMedium?.copyWith(
+                                  color: scheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        FavouriteButton(track: track),
+                      ],
                     ),
                     const SizedBox(height: 24),
                     SeekBar(

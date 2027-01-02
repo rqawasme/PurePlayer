@@ -1,7 +1,6 @@
 import 'dart:collection';
 import 'dart:io';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -11,11 +10,13 @@ import '../models/track.dart';
 
 /// Dart side of the app's own `MediaStore` platform channel.
 ///
-/// See `android/app/src/main/kotlin/com/pureplayer/app/MediaStorePlugin.kt` for
-/// the implementation.
+/// See `MediaStorePlugin.kt` in `packages/pureplayer_media` for the
+/// implementation.
 class MediaStoreService {
   MediaStoreService({MethodChannel? channel})
     : _channel = channel ?? const MethodChannel(channelName);
+
+  static const changesChannelName = 'com.pureplayer.app/media_changes';
 
   static const channelName = 'com.pureplayer.app/media_store';
   static const artworkSize = 256;
@@ -55,6 +56,47 @@ class MediaStoreService {
         await _channel.invokeListMethod<Map<Object?, Object?>>('queryTracks') ??
         const [];
     return rows.map(Track.fromPlatform).toList();
+  }
+
+  /// Fires when music is added, removed or retagged, often many times over for
+  /// one copied album.
+  late final Stream<void> changes = const EventChannel(changesChannelName)
+      .receiveBroadcastStream();
+
+  /// Lets the user save [bytes] as a file. False if they back out.
+  Future<bool> saveDocument({
+    required String name,
+    required String mimeType,
+    required List<int> bytes,
+  }) async =>
+      await _channel.invokeMethod<bool>('saveDocument', {
+        'name': name,
+        'mimeType': mimeType,
+        'bytes': Uint8List.fromList(bytes),
+      }) ??
+      false;
+
+  /// Lets the user pick a file, and reads it. Null if they back out.
+  Future<({String? name, Uint8List bytes})?> openDocument() async {
+    final file = await _channel.invokeMapMethod<String, Object?>(
+      'openDocument',
+    );
+    if (file == null) return null;
+    return (name: file['name'] as String?, bytes: file['bytes'] as Uint8List);
+  }
+
+  /// Opens the system share sheet for [track]. False when it cannot be shared,
+  /// e.g. because the file is gone.
+  Future<bool> shareTrack(Track track) async {
+    try {
+      return await _channel.invokeMethod<bool>('shareTrack', {
+            'songId': track.id,
+            'title': track.title,
+          }) ??
+          false;
+    } on PlatformException {
+      return false;
+    }
   }
 
   /// Album art for [track], or `null` when it has none.
@@ -120,6 +162,6 @@ class MediaStoreService {
     return directory;
   }
 
-  @visibleForTesting
+  /// Forgets loaded artwork, which may have changed along with the files.
   void clearCache() => _artCache.clear();
 }

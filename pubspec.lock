@@ -313,7 +313,7 @@ packages:
     source: hosted
     version: "0.10.6"
   just_audio_platform_interface:
-    dependency: transitive
+    dependency: "direct dev"
     description:
       name: just_audio_platform_interface
       sha256: "2532c8d6702528824445921c5ff10548b518b13f808c2e34c2fd54793b999a6a"
@@ -528,6 +528,13 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "2.2.0"
+  pureplayer_media:
+    dependency: "direct main"
+    description:
+      path: "packages/pureplayer_media"
+      relative: true
+    source: path
+    version: "0.1.0"
   record_use:
     dependency: transitive
     description:

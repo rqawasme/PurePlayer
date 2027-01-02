@@ -1,0 +1,12 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!-- Album art for Android Auto, which runs in its own app and so can
+             only load pictures from a content URI. Exported because the car's
+             screen has no way to be granted access first; it is read-only and
+             serves nothing but cover thumbnails. -->
+        <provider
+            android:name=".ArtworkProvider"
+            android:authorities="${applicationId}.artwork"
+            android:exported="true" />
+    </application>
+</manifest>

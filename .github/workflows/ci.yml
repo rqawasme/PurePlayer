@@ -4,7 +4,11 @@ on:
   pull_request:
   push:
     branches: [main]
+  # Run by hand on main, this makes a release as a merge does.
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 env:
   # Matches the SDK the project is developed against; see README.
@@ -37,10 +41,47 @@ jobs:
         run: flutter test
 
   build-apk:
-    name: Build debug APK
+    name: Build release APK
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.name }}
     steps:
       - uses: actions/checkout@v4
+
+      # Major and minor come from pubspec.yaml; the run number only ever goes up,
+      # which Android needs to accept the APK as an update.
+      - name: Work out the version
+        id: version
+        run: |
+          base=$(sed -nE 's/^version: *([0-9]+\.[0-9]+).*/\1/p' pubspec.yaml)
+          test -n "$base"
+          echo "name=$base.$GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
+
+      # Releases must all be signed with the same key, or Android refuses to
+      # install one over another. Pull requests cannot be trusted with that key,
+      # so they get a throwaway one and otherwise build in exactly the same way.
+      - name: Get the signing key
+        env:
+          KEYSTORE_BASE64: ${{ github.ref == 'refs/heads/main' && secrets.ANDROID_KEYSTORE_BASE64 || '' }}
+          KEYSTORE_PASSWORD: ${{ github.ref == 'refs/heads/main' && secrets.ANDROID_KEYSTORE_PASSWORD || '' }}
+        run: |
+          file="$RUNNER_TEMP/release.jks"
+          if [ "$GITHUB_REF" = refs/heads/main ]; then
+            if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ]; then
+              echo "::error::Add the ANDROID_KEYSTORE_BASE64 and ANDROID_KEYSTORE_PASSWORD secrets to make releases. See Releases in README.md."
+              exit 1
+            fi
+            base64 --decode <<< "$KEYSTORE_BASE64" > "$file"
+          else
+            KEYSTORE_PASSWORD=throwaway
+            keytool -genkeypair -keystore "$file" -storetype PKCS12 \
+              -storepass "$KEYSTORE_PASSWORD" -alias pureplayer \
+              -keyalg RSA -keysize 2048 -validity 1 -dname CN=Throwaway
+          fi
+          {
+            echo "ANDROID_KEYSTORE_FILE=$file"
+            echo "ANDROID_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
+          } >> "$GITHUB_ENV"
 
       - uses: actions/setup-java@v4
         with:
@@ -66,12 +107,49 @@ jobs:
 
       - run: flutter pub get
 
-      - name: Build debug APK
-        run: flutter build apk --debug
+      # One file for every phone. Leaving out x86, which only emulators use,
+      # makes it a good deal smaller.
+      - name: Build
+        run: >-
+          flutter build apk --release
+          --target-platform android-arm,android-arm64
+          --build-name "${{ steps.version.outputs.name }}"
+          --build-number "$GITHUB_RUN_NUMBER"
+
+      - name: Check the signature
+        run: |
+          cp build/app/outputs/flutter-apk/app-release.apk PurePlayer.apk
+          certs=$("$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs PurePlayer.apk)
+          echo "$certs"
+          if grep -q "CN=Android Debug" <<< "$certs"; then
+            echo "::error::Signed with the debug key instead of the release key."
+            exit 1
+          fi
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: pureplayer-debug-apk
-          path: build/app/outputs/flutter-apk/app-debug.apk
+          name: pureplayer-apk
+          path: PurePlayer.apk
           if-no-files-found: error
+
+  release:
+    name: Publish release
+    if: github.ref == 'refs/heads/main'
+    needs: [analyze-and-test, build-apk]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: pureplayer-apk
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build-apk.outputs.version }}
+        run: >-
+          gh release create "v$VERSION" PurePlayer.apk
+          --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA"
+          --title "PurePlayer $VERSION" --generate-notes

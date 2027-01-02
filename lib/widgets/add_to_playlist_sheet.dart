@@ -89,9 +89,13 @@ class AddToPlaylistSheet extends ConsumerWidget {
                 itemBuilder: (context, index) {
                   final playlist = value[index];
                   return ListTile(
-                    leading: const Icon(Icons.queue_music_rounded),
+                    leading: Icon(
+                      playlist.isFavourites
+                          ? Icons.favorite_rounded
+                          : Icons.queue_music_rounded,
+                    ),
                     title: Text(playlist.name),
-                    subtitle: Text('${playlist.trackCount} tracks'),
+                    subtitle: Text(trackCountLabel(playlist.trackCount)),
                     onTap: () => _add(context, ref, playlist.id, playlist.name),
                   );
                 },

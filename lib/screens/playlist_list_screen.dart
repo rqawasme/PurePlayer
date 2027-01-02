@@ -1,13 +1,19 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../models/playlist.dart';
+import '../models/play_stats.dart';
 import '../models/track.dart';
+import '../providers/history_providers.dart';
 import '../providers/playlist_providers.dart';
+import '../providers/transfer_providers.dart';
 import '../widgets/add_to_playlist_sheet.dart';
+import '../widgets/message_view.dart';
+import '../widgets/run_transfer.dart';
 import 'playlist_detail_screen.dart';
+import 'smart_list_screen.dart';
 
-/// Every custom playlist, newest activity first.
+/// The automatic lists, then every playlist: Favourites first, the rest by
+/// newest activity.
 class PlaylistListScreen extends ConsumerWidget {
   const PlaylistListScreen({super.key});
 
@@ -22,50 +28,99 @@ class PlaylistListScreen extends ConsumerWidget {
     final playlists = ref.watch(playlistsProvider);
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Playlists')),
+      appBar: AppBar(
+        title: const Text('Playlists'),
+        actions: [
+          IconButton(
+            tooltip: 'Import playlist',
+            icon: const Icon(Icons.file_open_outlined),
+            onPressed: () => runTransfer(context, () async {
+              final result = await ref.read(transferProvider).importPlaylist();
+              return result == null ? null : describeImport(result);
+            }),
+          ),
+        ],
+      ),
       floatingActionButton: FloatingActionButton.extended(
         onPressed: () => _create(context, ref),
         icon: const Icon(Icons.add_rounded),
         label: const Text('New'),
       ),
-      body: switch (playlists) {
-        AsyncData(:final value) when value.isEmpty => const _EmptyState(),
-        AsyncData(:final value) => ListView.separated(
-          padding: const EdgeInsets.fromLTRB(12, 4, 12, 96),
-          itemCount: value.length,
-          separatorBuilder: (_, _) => const SizedBox(height: 8),
-          itemBuilder: (context, index) =>
-              _PlaylistCard(playlist: value[index]),
-        ),
-        AsyncError(:final error) => Center(
-          child: Padding(
-            padding: const EdgeInsets.all(32),
-            child: Text('Could not load playlists: $error'),
-          ),
-        ),
-        _ => const Center(child: CircularProgressIndicator()),
-      },
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(12, 4, 12, 96),
+        children: [
+          for (final list in SmartList.values)
+            _ListCard(
+              icon: switch (list) {
+                SmartList.recentlyPlayed => Icons.history_rounded,
+                SmartList.mostPlayed => Icons.trending_up_rounded,
+                SmartList.recentlyAdded => Icons.new_releases_outlined,
+              },
+              title: list.label,
+              subtitle: trackCountLabel(
+                ref.watch(smartListProvider(list)).length,
+              ),
+              screen: SmartListScreen(list: list),
+            ),
+          const SizedBox(height: 12),
+          ...switch (playlists) {
+            AsyncValue(:final value?) when value.isEmpty => const [
+              MessageView(
+                icon: Icons.queue_music_outlined,
+                title: 'No playlists yet',
+                detail:
+                    'Tap New to make one, then add tracks from your library.',
+              ),
+            ],
+            AsyncValue(:final value?) => [
+              for (final playlist in value)
+                _ListCard(
+                  icon: playlist.isFavourites
+                      ? Icons.favorite_rounded
+                      : Icons.queue_music_rounded,
+                  title: playlist.name,
+                  subtitle: playlist.trackCount == 0
+                      ? 'Empty'
+                      : '${trackCountLabel(playlist.trackCount)} · '
+                            '${formatDuration(playlist.totalDuration)}',
+                  screen: PlaylistDetailScreen(playlistId: playlist.id),
+                ),
+            ],
+            AsyncValue(:final error?) => [
+              Padding(
+                padding: const EdgeInsets.all(32),
+                child: Text('Could not load playlists: $error'),
+              ),
+            ],
+            _ => const [Center(child: CircularProgressIndicator())],
+          },
+        ],
+      ),
     );
   }
 }
 
-class _PlaylistCard extends StatelessWidget {
-  const _PlaylistCard({required this.playlist});
+/// One playlist or automatic list.
+class _ListCard extends StatelessWidget {
+  const _ListCard({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.screen,
+  });
 
-  final Playlist playlist;
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final Widget screen;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
 
-    final subtitle = playlist.trackCount == 0
-        ? 'Empty'
-        : '${playlist.trackCount} '
-              '${playlist.trackCount == 1 ? "track" : "tracks"} · '
-              '${formatDuration(playlist.totalDuration)}';
-
     return Card(
+      margin: const EdgeInsets.only(bottom: 8),
       child: ListTile(
         contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
         leading: Container(
@@ -75,13 +130,10 @@ class _PlaylistCard extends StatelessWidget {
             color: scheme.primaryContainer,
             borderRadius: BorderRadius.circular(12),
           ),
-          child: Icon(
-            Icons.queue_music_rounded,
-            color: scheme.onPrimaryContainer,
-          ),
+          child: Icon(icon, color: scheme.onPrimaryContainer),
         ),
         title: Text(
-          playlist.name,
+          title,
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
           style: theme.textTheme.bodyLarge?.copyWith(
@@ -90,45 +142,9 @@ class _PlaylistCard extends StatelessWidget {
         ),
         subtitle: Text(subtitle),
         trailing: const Icon(Icons.chevron_right_rounded),
-        onTap: () => Navigator.of(context).push(
-          MaterialPageRoute<void>(
-            builder: (_) => PlaylistDetailScreen(playlistId: playlist.id),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _EmptyState extends StatelessWidget {
-  const _EmptyState();
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(32),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              Icons.queue_music_outlined,
-              size: 48,
-              color: theme.colorScheme.primary,
-            ),
-            const SizedBox(height: 16),
-            Text('No playlists yet', style: theme.textTheme.titleMedium),
-            const SizedBox(height: 8),
-            Text(
-              'Tap New to make one, then add tracks from your library.',
-              textAlign: TextAlign.center,
-              style: theme.textTheme.bodyMedium?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
-              ),
-            ),
-          ],
-        ),
+        onTap: () =>
+            Navigator.of(context)
+                .push(MaterialPageRoute<void>(builder: (_) => screen)),
       ),
     );
   }
